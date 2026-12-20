@@ -351,6 +351,9 @@ func (c *Client) open(ctx context.Context, afterBreak bool) error {
 		return err
 	}
 	c.current = cn
+	// A connection after a break is a change worth one line; the counts
+	// are what design §5.6 and measurement M7 judge by.
+	c.o.Log(fmt.Sprintf("socketmode: connected; Slack counts %d connections for the app, %d of them this watch's", n, c.own(nil)))
 	c.helloArrived(n, nil)
 	for _, f := range []string{FaultAuth, FaultUnreachable, FaultRateLimited, FaultBadResponse} {
 		c.fault(f, false)

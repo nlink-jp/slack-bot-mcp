@@ -411,7 +411,7 @@ func TestUnknownMessagesAreDropped(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(logs) != 3 {
+	if len(logs) != 4 || !strings.HasPrefix(logs[0], "socketmode: connected; Slack counts 1 connections") {
 		t.Errorf("logs %v", logs)
 	}
 	for _, l := range logs {
