@@ -35,6 +35,38 @@ To choose a default profile, write `default_profile = "<name>"` in the file; oth
 
 To pass tokens through environment variables, name them with `--bot-token-env <variable>` and `--app-token-env <variable>`. Fixed names such as `SLACK_BOT_TOKEN` are not read unless named.
 
+## Check the setup
+
+```bash
+slack-bot-mcp doctor --profile <name>
+```
+
+It says where the settings file and each token were read from, whether Slack accepts the bot token (the workspace and the bot's name), which permissions of the bundled manifest the token lacks and which tools they hide, and the tools the agent will see. It never prints a token. It exits with 1 when a check fails.
+
+## Use it as an MCP server
+
+Register the command `slack-bot-mcp mcp --profile <name>` (stdio) with the MCP client. For Claude Code:
+
+```bash
+claude mcp add slack-bot -- /path/to/slack-bot-mcp mcp --profile <name>
+```
+
+`mcp` checks the bot token with Slack before it starts; if Slack refuses it, it ends with a message on standard error that says to run `doctor`.
+
+| Tool | Permission | What it does |
+|---|---|---|
+| `post_message` | `chat:write` | Post to a channel or a DM the bot is in; `thread_ts` replies in a thread. A `thread_ts` that names no message in the channel is refused before anything is posted (Slack would post it to the channel itself). |
+| `update_message` | `chat:write` | Replace the text of the bot's own message. |
+| `delete_message` | `chat:write` | Delete the bot's own message. |
+| `add_reaction` | `reactions:write` | React with an emoji name; one already there is not an error. |
+| `read_channel` | `channels:history`, `groups:history` or `im:history` | A channel's messages, newest first, without thread replies. |
+| `read_thread` | the same | A thread, oldest first; `message_ts` reads one long text 16,000 characters at a time. |
+| `list_channels` | `channels:read`, `groups:read` or `im:read` | The channels and DMs the bot is in. |
+| `get_user` | `users:read` | A person or bot by user ID. |
+| `get_usage` | none | The full reference and the error table. |
+
+A message's text is cut at 4,000 characters (`text_truncated`), other strings written by others at 300 (`truncated_fields`), and a result at 256 KiB (`omitted`). What the tools read was written by other people: the server tells the agent to treat it as data.
+
 ## Build
 
 ```bash

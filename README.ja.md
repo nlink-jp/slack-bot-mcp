@@ -35,6 +35,38 @@ slack-bot-mcp profile add <名前>
 
 トークンを環境変数で渡すときは、`--bot-token-env <変数名>`・`--app-token-env <変数名>` で名指します。`SLACK_BOT_TOKEN` のような決まった名前は、名指さない限り読みません。
 
+## 設定を確かめる
+
+```bash
+slack-bot-mcp doctor --profile <名前>
+```
+
+設定ファイルと各トークンをどこから読んだか、Slack がボットのトークンを受け付けるか（ワークスペースとボットの名前）、同梱のマニフェストの権限のうちトークンに無いものと、そのために見えなくなる道具、エージェントに見える道具を示します。トークンは表示しません。確かめに失敗すると終了コード 1 で終わります。
+
+## MCP サーバとして使う
+
+MCP クライアントに、コマンド `slack-bot-mcp mcp --profile <名前>`（stdio）を登録します。Claude Code では次のとおりです。
+
+```bash
+claude mcp add slack-bot -- /path/to/slack-bot-mcp mcp --profile <名前>
+```
+
+`mcp` は、始める前にボットのトークンを Slack で確かめます。断られたら、`doctor` を実行するよう標準エラーに書いて終わります。
+
+| 道具 | 権限 | すること |
+|---|---|---|
+| `post_message` | `chat:write` | ボットのいるチャンネルか DM に投稿する。`thread_ts` でスレッドに返信する。チャンネルに無い投稿を指す `thread_ts` は、投稿する前に断る（Slack はチャンネルにふつうの投稿として出してしまうため）。 |
+| `update_message` | `chat:write` | ボット自身の投稿の文を書き換える。 |
+| `delete_message` | `chat:write` | ボット自身の投稿を消す。 |
+| `add_reaction` | `reactions:write` | 絵文字の名前で反応を付ける。付け済みでも誤りにしない。 |
+| `read_channel` | `channels:history`・`groups:history`・`im:history` のどれか | チャンネルの投稿を新しい順に読む。スレッドの返事は含まない。 |
+| `read_thread` | 同じ | スレッドを古い順に読む。`message_ts` で長い 1 件を 16,000 文字ずつ読む。 |
+| `list_channels` | `channels:read`・`groups:read`・`im:read` のどれか | ボットのいるチャンネルと DM の一覧。 |
+| `get_user` | `users:read` | 利用者 ID で人かボットを調べる。 |
+| `get_usage` | 不要 | 全体の説明と誤りの表。 |
+
+投稿の文は 4,000 文字で切り（`text_truncated`）、他人が書いたそれ以外の文字列は 300 文字で切り（`truncated_fields`）、結果は 256 KiB までにします（`omitted`）。道具が読む文は他人が書いたものなので、データとして扱うようエージェントに伝えています。
+
 ## ビルド
 
 ```bash

@@ -22,6 +22,7 @@ make build    # → dist/slack-bot-mcp (signed on macOS); never `go build`
 make test     # fake Slack over httptest; no tokens
 make check    # vet + test + build
 make vuln     # govulncheck per release platform
+go test -tags measure -count=1 -v ./work/measure -args -profile <name>   # real Slack; posts and deletes in the bot's first private channel
 ```
 
 ## Structure
@@ -32,7 +33,12 @@ cmd/                    the command line (stdlib flag; flags read anywhere), --v
 internal/config/        settings file: search order, mode 600, strict TOML, profiles; token decision and shape
 internal/term/          reading a token with the terminal's echo off (darwin, linux)
 internal/manifest/      the bundled Slack app manifest (go:embed) and its bot scopes
-work/                   the design phase's measurement probe (not part of the product)
+internal/slackapi/      Web API: the Reader and its read methods; internal/core makes the calls
+internal/slackapi/writer/ the Writer and the write methods (only cmd and tools may import it)
+internal/toolerr/       the tools' error codes and their table; Slack errors to codes
+internal/tools/         the MCP tools, registered by the token's permissions; bounds and cursors
+work/probe/             the design phase's measurement probe (not part of the product)
+work/measure/           Phase 2a measurements and the end-to-end check (build tag measure; real Slack)
 ```
 
 ## Gotchas
@@ -46,3 +52,12 @@ work/                   the design phase's measurement probe (not part of the pr
   the mode is set on the temporary file, since a rename keeps its mode.
 - A string flag with an empty value is refused; a flag and its value in one
   `args` element is reported as such (no shell splits a registration's args).
+- The tools are registered from auth.test's `X-Oauth-Scopes`: a permission
+  removed from the app hides its tools. `get_usage` is always there.
+- Slack posts a reply whose `thread_ts` names no message into the channel
+  itself, so `post_message` checks the parent with `conversations.replies`
+  first (measured 2026-12-20).
+- Slack ignores unknown arguments and lowers a too-large `limit` silently;
+  the tools refuse both before calling (`additionalProperties: false`).
+- A test (`internal/slackapi/writer/imports_test.go`) fails if any package
+  other than `cmd` and `internal/tools` imports the writer.
