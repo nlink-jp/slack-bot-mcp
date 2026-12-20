@@ -193,6 +193,7 @@ app_token = "xapp-…"              # watch に使うときだけ
 - **`upload_file`** `{work_dir, path, channel, thread_ts?, title?, initial_comment?}`
   - `work_dir` は `mcptool/workdir` の `Resolve` で決め、`path` はその中の相対パス。リゾルバは `workdir.New` に、守る場所として設定ファイルを探す 3 つのディレクトリ（§1.2）と、jsonl の形の既定の状態のディレクトリを `pathguard.ServerDir` で渡して作る。
   - ファイルはマシンの外へ出るので、`OutboundPath` で判定する（資格情報の床と守る場所を断る）。外へ出るもの・リンク・ふつうのファイルでないものも断る。Slack の文に仕込まれた指示で、設定ファイル（すべてのプロファイルのトークン）を投稿させる道を塞ぐためである（独立の検証の所見 3）。
+  - 開いた後で、開いたファイルが実際にどこにあるかを OS に問い（macOS は F_GETPATH、Linux は `/proc/self/fd`）、そのパスでもう一度判定する：`work_dir` の中にあり、`OutboundPath` を通ること。確かめてから開くまでの間に、途中のフォルダをリンクにすり替えられる隙を塞ぐためである（コミット 8866a08 の自動の確認）。
   - 大きさは 50 MiB まで。`title` は 255 文字まで、`initial_comment` は 4,000 文字まで。
   - `files.getUploadURLExternal`（`filename`・`length`）→ 返された URL へ本体を送る → `files.completeUploadExternal`（`files`・`channel_id`・`thread_ts`・`initial_comment`）。
   - 返された URL は `https` で、ホストが `files.slack.com` のときだけ送る。その送信にはトークンを付けない（文書では認可の見出しは要らない）。リダイレクトはたどらない（ナレッジ「資格情報がリダイレクトを追ってよいのは、要求を開始したドメインの内側だけ」）。
