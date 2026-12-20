@@ -31,6 +31,8 @@ func Execute() {
 
 const usage = `usage:
   slack-bot-mcp mcp     [--profile <name>] [--bot-token-env <name>]
+  slack-bot-mcp watch   [--profile <name>] [--bot-token-env <name>] [--app-token-env <name>]
+                        --format los [--means <name>]
   slack-bot-mcp profile add <name> | list | remove <name>
   slack-bot-mcp doctor  [--profile <name>] [--bot-token-env <name>] [--app-token-env <name>]
   slack-bot-mcp --version
@@ -53,6 +55,8 @@ func Main(args []string, s streams, env config.Env) int {
 		return 0
 	case "mcp":
 		err = runMCP(args[1:], s, env)
+	case "watch":
+		err = runWatch(args[1:], s, env)
 	case "profile":
 		err = runProfile(args[1:], s, env)
 	case "doctor":

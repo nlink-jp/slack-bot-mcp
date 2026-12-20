@@ -33,7 +33,8 @@ const (
 // DefaultMeans is the kinds' prefix when --means is not given.
 const DefaultMeans = "slack"
 
-var meansShape = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+// meansShape is los's rule for a means name (design §1.1).
+var meansShape = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 // ValidMeans checks --means.
 func ValidMeans(s string) bool { return meansShape.MatchString(s) }

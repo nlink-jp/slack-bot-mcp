@@ -337,7 +337,7 @@ func TestLongReactionIsSkipped(t *testing.T) {
 }
 
 func TestValidMeans(t *testing.T) {
-	for in, want := range map[string]bool{"slack": true, "slack-ops_2": true, "": false, "a.b": false, "a b": false, strings.Repeat("a", 65): false} {
+	for in, want := range map[string]bool{"slack": true, "slack-ops_2": true, "2nd": true, strings.Repeat("a", 64): true, "": false, "Slack": false, "-x": false, "_x": false, "a.b": false, "a b": false, strings.Repeat("a", 65): false} {
 		if ValidMeans(in) != want {
 			t.Errorf("%q", in)
 		}
