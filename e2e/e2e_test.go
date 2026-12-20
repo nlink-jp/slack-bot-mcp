@@ -343,9 +343,8 @@ func TestEndToEnd(t *testing.T) {
 	reply := w.expect(t, "a reply to the bot's post", time.Minute, func(l map[string]any) bool {
 		return l["type"] == "reply" && l["ts"] == replyTS
 	})
-	// Pinned: a reply carries no action_token (measurement M3).
-	if _, has := reply["action_token"]; has {
-		say("FIXED upstream: a reply now carries an action_token; update the record (M3)")
+	if reply["user"] != s.person {
+		t.Errorf("the reply's user is not the person's")
 	}
 	react(parentTS, "thumbsup")
 	r := w.expect(t, "a reaction to the bot's post", time.Minute, func(l map[string]any) bool {
@@ -395,10 +394,23 @@ func TestEndToEnd(t *testing.T) {
 	if _, e := srv.try("search_slack", map[string]any{"action_token": token, "query": "slack", "limit": 2}); e != "" {
 		t.Errorf("search_slack: %s", e)
 	}
-	// Pinned: channel_types is silently ignored (measurement M3).
-	ct := slackCall(t, s.botToken, "assistant.search.context", url.Values{"action_token": {token}, "query": {"slack"}, "channel_types": {"im"}, "limit": {"1"}})
-	if !ok(ct) {
-		say("FIXED upstream?: channel_types is now refused (%s); update the record (M3)", str(ct, "error"))
+	// Pinned: channel_types=private_channel is silently ignored, and the
+	// bot's search finds nothing in private channels (measurement M3).
+	ct := slackCall(t, s.botToken, "assistant.search.context", url.Values{"action_token": {token}, "query": {marker}, "channel_types": {"private_channel"}, "limit": {"20"}})
+	switch {
+	case !ok(ct) && str(ct, "error") == "invalid_arguments":
+		say("FIXED upstream: channel_types is now refused; update the record (M3)")
+	case !ok(ct):
+		t.Errorf("assistant.search.context with channel_types: %s", str(ct, "error"))
+	default:
+		res, _ := ct["results"].(map[string]any)
+		msgs, _ := res["messages"].([]any)
+		for _, m := range msgs {
+			if mm, _ := m.(map[string]any); str(mm, "channel_id") == s.channel {
+				say("FIXED upstream: the bot's search now finds private channels; update the record (M3)")
+				break
+			}
+		}
 	}
 	say("read_channel, read_thread, search_joined, search_slack: ok")
 
