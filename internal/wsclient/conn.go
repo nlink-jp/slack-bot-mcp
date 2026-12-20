@@ -74,6 +74,8 @@ var (
 	ErrDead = errors.New("the connection stopped answering")
 	// ErrQueueFull: frames waited faster than they could be written.
 	ErrQueueFull = errors.New("the write queue is full")
+	// ErrClosing: a Close was sent; no message may follow it.
+	ErrClosing = errors.New("the connection is closing")
 	// ErrClosed: this side's close handshake ended.
 	ErrClosed = errors.New("closed")
 )
@@ -260,6 +262,12 @@ func (c *Conn) Err() error {
 // acknowledgement would only make Slack send the event again, so closing is
 // no worse and frees the writer (design §5.2).
 func (c *Conn) Send(b []byte) error {
+	c.mu.Lock()
+	closing := c.closeSent
+	c.mu.Unlock()
+	if closing {
+		return ErrClosing
+	}
 	return c.enqueue(outFrame{b: appendFrame(nil, opText, b)})
 }
 

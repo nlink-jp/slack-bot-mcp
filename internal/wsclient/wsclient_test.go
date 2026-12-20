@@ -495,3 +495,19 @@ func TestQueueFullEndsTheConnection(t *testing.T) {
 		t.Errorf("goroutines %d → %d", before, after)
 	}
 }
+
+// RFC 6455 §5.5.1: nothing may follow this side's Close.
+func TestNoSendAfterClose(t *testing.T) {
+	release := make(chan struct{})
+	url := serve(t, upgrade{}, func(p *peer) {
+		p.readUntil(opClose)
+		<-release
+	})
+	c := dial(t, url, Options{CloseWait: time.Second})
+	go c.Close()
+	time.Sleep(100 * time.Millisecond)
+	if err := c.Send([]byte("x")); !errors.Is(err, ErrClosing) {
+		t.Errorf("Send after Close: %v", err)
+	}
+	close(release)
+}
