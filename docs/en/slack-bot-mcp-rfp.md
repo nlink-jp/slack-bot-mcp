@@ -1,7 +1,7 @@
 # RFP: slack-bot-mcp
 
 > Generated: 2026-12-20
-> Status: Approved (2026-12-20)
+> Status: Revised — awaiting re-approval (first approved 2026-12-20; revised after the design-phase measurements)
 
 slack-bot-mcp is a product with which an agent uses Slack under its own bot identity. It has an MCP server and a connector that watches for replies and reactions.
 
@@ -16,8 +16,8 @@ The first user is los. los posts the output of its first worker (watching and su
 ### Success criteria
 
 1. **los can use Slack through this product alone.** The first los worker posts, replies with follow-ups, and receives replies and reactions using only this product's MCP server and connector.
-2. **The split of permissions works.** With the output app's token the reading tools are not shown, and with the reading app's token the posting tools are not shown. This is confirmed in a private channel on real Slack.
-3. **Nothing is dropped.** Across connection refreshes and disconnects that Slack asks for, no reply or reaction to a watched post is lost. Sending the same notice twice is allowed (the receiver merges them by the deduplication key).
+2. **Tools follow the token's permissions.** A tool whose permission the token lacks is not shown. This is confirmed with an app whose permissions are reduced, in a private channel on real Slack.
+3. **Nothing is dropped.** Across connection refreshes Slack asks for and gaps longer than 6 minutes (the Mac sleeping or restarting, the network going down), no reply or reaction to a watched post, and nothing addressed to the bot, is lost. Sending the same notice twice is allowed (the receiver merges them by the deduplication key).
 4. **People can use it too.** It can be registered as an MCP server with Claude Code and nagent.
 
 ## 2. Functional Specification
@@ -37,7 +37,7 @@ One process handles one profile only (one app in one workspace).
 
 #### MCP tools
 
-At start-up the server reads from Slack the permissions its token holds and **shows only the tools those permissions cover**. The same product can then serve two apps with different permissions (the output app and the reading app; §5).
+At start-up the server reads from Slack the permissions its token holds (the `X-Oauth-Scopes` response header; measurement M4) and **shows only the tools those permissions cover**. This keeps out of sight tools that would always be refused; it is not a mechanism for restricting use. What can be done is decided by the permissions given to the app (§5).
 
 | Tool | What it does | Permissions |
 |---|---|---|
@@ -48,7 +48,7 @@ At start-up the server reads from Slack the permissions its token holds and **sh
 | `read_channel` | Reads recent posts in a channel | `channels:history`, `groups:history`, `im:history` |
 | `read_thread` | Reads the replies in a thread | as above |
 | `search_joined` | Reads the history of the channels the bot is in and filters it by words, with limits on the period and the count read | as above |
-| `search_slack` | Takes an `action_token` and searches public channels with Slack's search (`assistant.search.context`) | `search:read.public` (also `search:read.files` and `search:read.users` when available) |
+| `search_slack` | Takes an `action_token` and searches public channels with Slack's search (`assistant.search.context`). It does not accept the kinds of channel to search (`channel_types`): given private channels, Slack silently returns public-channel results (measurement M3) | `search:read.public` |
 | `list_channels` | Lists the channels the bot is in | `channels:read`, `groups:read` |
 | `get_user` | Looks up a name and the like from a user ID | `users:read` |
 | `upload_file` | Attaches a file inside the work directory to a post. The work directory comes as an argument of the call (org ADR-021); the check is `nlink-jp/pathguard` (ADR-022) | `files:write` |
@@ -73,13 +73,16 @@ It has two formats.
   - `slack.reaction`: `author`, `in_reply_to` (the `ts` of the post reacted to), `name`
   - `slack.mention`, `slack.dm`: `author`, `channel`, `external_id` (the post's `ts`), `thread_ts` (when in a thread), `action_token`, `text`
   - It advances its read position only after an `ack`, keeps its state only in the directory los gives it, and ends when its standard input closes.
-- **`--format jsonl`:** for runtimes other than los. The posts watched are "every post by the bots (user IDs) named in the settings", and notices are written to standard output as one JSON per line.
+- **`--format jsonl`:** for runtimes other than los. The posts watched are "every post by this bot itself", and notices are written to standard output as one JSON per line.
 
 In both formats:
 
-- What arrived while the connection was down is fetched again on reconnecting (`conversations.replies`, `reactions.get` and so on for the watched posts; the exact way is decided by measurement in the design phase).
-- When it learns that the same app has other connections besides its own (the greeting on connecting carries the number of connections), it reports that, because notices would be split between the connections (§7).
-- An `action_token` belongs to the reading app that received the notice, so `search_slack` is called on an MCP server running with the reading app's token (its lifetime and which app can use it are measured in the design phase).
+- The connector holds both the connection token (`xapp`) and the bot token (`xoxb`). It receives notices with the connection token and uses the bot token to fetch again. The connector's code has no posting path.
+- What happened while the connection was down is fetched again on reconnecting. Notices from a gap of up to about 6 minutes arrive through Slack's resends, but those from a longer gap are lost (measurement M2c), so they are read again with the bot token (`conversations.replies` and `reactions.get` for the watched posts, the history of channels and DMs where the bot was spoken to, and so on; the exact way is decided in the design).
+- Duplicates of a notice (Slack's resends, overlaps with fetching again) are merged by `event_id` and the post's `ts`. A mention arrives as two notices (`message` and `app_mention`) and is merged into one. The bot's own posts are not reported (measurements M2a, M2b).
+- Notices do not necessarily arrive in posting order (measurement M2d). Where order matters, it is decided by `ts`.
+- When it learns that the same app has other connections besides its own (`num_connections` in the `hello` greeting on connecting), it reports that, because notices would be split between the connections (§7).
+- An `action_token` stops working after about 20 to 30 minutes (measurement M3). It is passed with the notice of being spoken to, and when `search_slack` is refused, the refusal is reported as an expired token.
 
 ### Input / Output
 
@@ -89,7 +92,7 @@ In both formats:
 
 ### Configuration
 
-- The settings file `~/.config/slack-bot-mcp/config.toml` (mode 0600) holds named profiles. Each profile carries the bot token (`xoxb`), the connection token (`xapp`, only when used for watching), the user IDs of the bots watched in the `jsonl` format, and the like.
+- The settings file `~/.config/slack-bot-mcp/config.toml` (mode 0600) holds named profiles. Each profile carries the bot token (`xoxb`), the connection token (`xapp`, only when used for watching), and the like. One profile is one app.
 - When the file's permissions are wider than 0600, it refuses to start rather than warning.
 - Tokens are written with the `profile` command through input that is not echoed, never as arguments.
 - Environment variables, when given, take precedence over the settings file, because los manages keys per worker itself and passes them as environment variables (los design §12: for an MCP server, a variable named after the key; for a connector, `LOS_KEY_<name>`). Which names are read is decided in the design.
@@ -109,6 +112,8 @@ In both formats:
 - **A new repository.** scat stays as the bot CLI, and this product carries the MCP server and the watching connector. Adding to scat was not chosen because it would carry the dependency on cobra.
 - **A general-purpose bot client.** los is not Slack-only, and the part that handles Slack is a product outside los (the user's decision, 2026-12-20). So this product is not made for los alone either, and it carries the los contract as one of its formats.
 - **Watching uses Socket Mode.** Notices arrive sooner than with periodic polling, and API calls do not grow with the number of watched posts. In exchange it needs a standing connection, a connection token, and a way to fetch what arrived while disconnected.
+- **One app (revised after the design-phase measurements).** The first version split the output and reading apps so that the reading connector would not get a key that can write. But inviting two bots to every channel, having the bot people speak to differ from the bot that answers, and making two apps for every worker are practical burdens (the user's point). "The connector cannot write", which the split protected, is kept by our writing the connector with no posting path. In los, too, a registered connector is inside the trust boundary (los design §11.4).
+- **The connector also holds the bot token (option B).** With the connection token alone, the connector could neither read nor write on the keys (measurement M1). But notices from a gap longer than about 6 minutes are lost and can be read again only with the bot token (measurement M2c). Not dropping them was chosen (the user's decision, 2026-12-20).
 - **Safeguards:** it posts only to channels the bot is in. It does not ask for permission to post to channels it is not in (`chat:write.public`), and it does not join channels on its own (swrite does).
 
 ### Relation to existing tools
@@ -134,13 +139,7 @@ In both formats:
 
 ### Phase 1: Design
 
-Write the architecture, the detailed design and the development plan. Before settling them, measure the following on real Slack:
-
-1. Whether the permissions of the two apps (output and reading) work in a private channel as the documents say (the measurement carried over from los design §17.2).
-2. What happens to notices while Socket Mode is disconnected (resent or lost), and how to fetch them again.
-3. The lifetime of an `action_token`, and which app's token can use it.
-4. Whether the token's permissions can be read from Slack (the `x-oauth-scopes` response header or the like).
-5. Whether reaction names (`+1` and so on) fit the los `id` type (letters, digits and `.` `_` `:` `-`), and how to handle names that do not (an open point in §8).
+Write the architecture, the detailed design and the development plan. The measurements the design rests on (permissions, Socket Mode notices and gaps, `action_token`, reading a token's permissions, reaction names) were made on real Slack on 2026-12-20 ([measurement record](work/2026-12-20-slack-measurements.md)).
 
 An independent pass confirms the design matches this RFP, and the user approves it, before any building starts.
 
@@ -150,31 +149,32 @@ Profiles and settings, Slack calls (on 429, wait as `Retry-After` says), the MCP
 
 ### Phase 2b: The watching core
 
-The in-house WebSocket, Socket Mode (acknowledging, refreshing and reconnecting, fetching what was missed while disconnected), and replies and reactions in `--format los`. Done when: the tests of the los contract (§11.1) pass.
+The in-house WebSocket, Socket Mode (acknowledging, refreshing and reconnecting, merging duplicates, reading the watched posts again after a gap), and replies and reactions in `--format los`. Done when: the tests of the los contract (§11.1) pass.
 
 2a and 2b can be reviewed separately. los phase 2.10 waits on 2a and 2b.
 
 ### Phase 3: Features
 
-Notices of mentions and DMs, `search_joined`, `search_slack`, `upload_file`, `--format jsonl`. Done when: the tests for each feature pass.
+Notices of mentions and DMs (including reading again what a gap missed), `search_joined`, `search_slack`, `upload_file`, `--format jsonl`. Done when: the tests for each feature pass.
 
 ### Phase 4: Release
 
-E2E against real Slack (`make e2e`, as in scat: in a dedicated channel, failing rather than skipping when settings are missing), README (English and Japanese), release, and the Homebrew tap, following the organization's release procedure.
+E2E against real Slack (`make e2e`: in a dedicated channel, failing rather than skipping when settings are missing), README (English and Japanese), release, and the Homebrew tap, following the organization's release procedure.
 
 ## 5. Required API Scopes / Permissions
 
-As the product's default recommendation, the output app and the reading app are separate, and a definition file (manifest) for each is bundled. A Slack bot token holds all of its app's permissions, so this keeps a key that can write away from the connector that reads (los design §11.1).
+There is one app, and its definition file (manifest) is bundled. Each app has a bot token (`xoxb`) and a connection token (`xapp`).
 
-| App | Permissions | Used for |
+| Token | Permissions | Used for |
 |---|---|---|
-| Output | `chat:write`, `reactions:write`, `files:write` | Posting, editing, deleting, reacting, files |
-| Reading | `channels:history`, `groups:history`, `im:history`, `reactions:read`, `app_mentions:read`, `channels:read`, `groups:read`, `users:read`, `search:read.public` | Watching, reading, searching, listing, users |
-| Reading app's connection | `connections:write` (the connection token `xapp`) | Socket Mode |
+| Bot (`xoxb`) | `chat:write`, `reactions:write`, `files:write` | Posting, editing, deleting, reacting, files |
+| as above | `channels:history`, `groups:history`, `im:history`, `reactions:read`, `app_mentions:read`, `channels:read`, `groups:read`, `im:read`, `users:read`, `search:read.public` | Reading again for the watcher, reading, searching, listing, users |
+| Connection (`xapp`) | `connections:write` | Socket Mode |
 
-- The reading app is set to receive the notices `message.channels`, `message.groups`, `message.im`, `app_mention` and `reaction_added`.
-- Permissions can be removed one by one. A removed permission only hides its tools (for example, removing `files:write` from the output app hides `upload_file`).
-- One app holding every permission can also be used. In that case the reading process also holds a key that can write.
+- The app is set to receive the notices `message.channels`, `message.groups`, `message.im`, `app_mention` and `reaction_added`, and the Messages tab is enabled so that the bot can receive DMs.
+- What can be done is decided by the permissions given to the app. To rule out an operation, remove its permission. A removed permission hides its tools (for example, removing `files:write` hides `upload_file`). Which tools may be called is decided by the runtime that uses them (in los, the hands' settings).
+- The MCP server gets only the bot token; the watching connector gets both.
+- The connection token alone can neither post nor read history (measurement M1).
 
 ## 6. Series Placement
 
@@ -188,21 +188,24 @@ Reason: It fits the definition of a Slack automation tool that runs under a bot 
 - **Posting:** `chat.postMessage` allows about one message per second per channel. Text longer than 40,000 characters is truncated. Block Kit allows up to 50 blocks per message.
 - **Reading:** `conversations.history`, `conversations.replies` and `reactions.get` are Tier 3 (50+ per minute). The strict history limits introduced in May 2025 apply to commercially distributed apps outside the Marketplace; internally built apps are exempt. On 429, wait as `Retry-After` says.
 - **Bots:** a bot can read and write only in channels it is in. To receive DMs to the bot, the Messages tab must be enabled in the app's settings.
-- **Search:** with a bot token, `assistant.search.context` needs an `action_token` on every call. An `action_token` comes with notices such as a DM to the bot, a mention, or a post in a private channel the bot is in. So a bot cannot search on its own unless a person gives it the occasion. A bot can search public channels only; private channels and DMs can be searched only with a person's token. The limit is about 10 per minute. The app must be set up as an app using AI features, and only internal and Marketplace apps qualify.
-- **Socket Mode:**
+- **Search:** with a bot token, `assistant.search.context` needs an `action_token` on every call. The documents say an `action_token` comes with notices such as a DM to the bot, a mention, or a post in a private channel the bot is in (measured: it came with mentions and DMs, and not with a reply that did not mention the bot). So a bot cannot search on its own unless a person gives it the occasion. A bot can search public channels only; private channels and DMs can be searched only with a person's token. The limit is about 10 per minute. The documents say the app must be set up as an app using AI features, but it worked without `agent_view` in the measurement. Only internal and Marketplace apps qualify.
+- **Socket Mode:** (docs.slack.dev and the measurements of 2026-12-20)
   - It needs a connection token (`xapp`, permission `connections:write`).
-  - Slack asks for the connection to be refreshed every few hours. On a `disconnect` notice (`warning`, `refresh_requested` and others), reconnect.
-  - Each notice is acknowledged by its `envelope_id`. Unacknowledged notices are resent by Slack.
-  - One app can hold up to 10 connections at once, but **each notice goes to only one of them**. So there is **one watching process per reading app**. When los adds workers, each worker gets its own reading app.
+  - Slack asks for the connection to be refreshed every few hours (measured: `approximate_connection_time` in the greeting was about 5 hours). On a `disconnect` notice (`warning`, `refresh_requested` and others), reconnect.
+  - Each notice is acknowledged by its `envelope_id`. Without an acknowledgement, Slack resends it up to three times, after about 3.5 seconds, 1 minute and 6 minutes, and then stops. A resend keeps the same `event_id` (measurement M2b).
+  - A notice from while there is no connection arrives if a connection is open at one of the resends, and is lost otherwise. What happened during a gap longer than about 6 minutes can only be read again with the bot token (measurement M2c).
+  - One app can hold up to 10 connections at once, but **each notice goes to only one of them** (measurement M2d). So there is **one watching process per app**. When los adds workers, each worker gets its own app.
+  - Notices do not necessarily arrive in posting order (measurement M2d).
   - Socket Mode apps cannot be listed in the Marketplace (no problem for internal use).
+- **Search `action_token`:** it came with mentions and DMs, and not with a reply to the bot's post that did not mention the bot. It works for about 20 to 30 minutes after it is received. No `agent_view` was needed (measurement M3).
 - **Files:** a file attached in a thread cannot also be broadcast to the channel (`reply_broadcast`) (measured with slack-mcp-extender).
 
 ## 8. Open Points (decided in the design)
 
-- **Reaction names and the los `id` type:** some Slack reaction names, such as `+1`, contain characters outside the los `id` type. Whether the connector renames them or los widens its type is decided after the Phase 1 measurement. If los needs a change, this product does not change los; it goes to the user as an issue draft (ADR-025).
-- **Which bot people speak to:** with permissions split over two apps, Slack shows two bot users. People speak (mention, DM) to the reading bot, and answers come from the output bot. How the apps' names and display are aligned is decided in the design.
+- **Reaction names and the los `id` type:** some Slack reaction names, such as `+1` and `+1::skin-tone-3`, contain characters outside the los `id` type (measurement M5). How `--format los` passes them is decided in the design. If los needs a change, this product does not change los; it goes to the user as an issue draft (ADR-025).
+- **The los rule "separate keys for reading and output":** los design §11.1 says that when the same means also carries output, the connector and the output hand get different keys, and `los doctor` checks that they do not name the same key. With one app, and the connector also holding the bot token, this check is hit. How los handles it is for los to decide, so it goes out as an issue draft, not as a phase of this product's plan (ADR-025).
 - **How the environment variable names map to los key names.**
-- **How `--format jsonl` keeps its read position.**
+- **How far back to read after a gap:** the watched posts, and the channels and DMs where the bot was spoken to. How `--format jsonl` keeps its read position.
 
 ---
 
@@ -222,3 +225,5 @@ Reason: It fits the definition of a Slack automation tool that runs under a bot 
 - **WebSocket:** of writing it in-house and `golang.org/x/net/websocket`, the user chose writing it in-house.
 - **Post format:** the user chose to accept Block Kit as well.
 - **Series:** of chatops-series and util-series, the user chose chatops-series.
+- **Revision (2026-12-20, after the design-phase measurements):** while preparing the measurement, the user pointed out that having to invite two bots looked like a practical obstacle. What the split protected was that the reading connector cannot write; two options were laid out: one app with only the connection token for the connector (option C), and one app with the connector also holding the bot token (option B). The user chose one app. The measurements showed that the connection token can neither read nor write, and that notices from a gap longer than about 6 minutes are lost and can be read again only with the bot token. The user chose option B (nothing dropped). Success criteria 2 and 3, the connector and the showing of tools in §2, §3, Phase 1 of §4, §5, §7 and §8 were revised to match ([measurement record](work/2026-12-20-slack-measurements.md)).
+- **The search argument:** the measurement showed that naming private channels raises no error and silently returns public-channel results, so `search_slack` does not accept the kinds of channel to search.
