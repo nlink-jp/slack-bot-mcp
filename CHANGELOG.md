@@ -35,6 +35,9 @@ All notable changes to this project are documented here. The format follows
   it cannot read with a note (not counted as scanned), and says when a
   bound met while listing channels left nothing searched. A caller that
   gives up gets an error, not a cut result.
+- The README no longer shows how to register slack-bot-mcp in los (los's
+  settings files, keys and hash): that is los's to describe. It keeps what
+  the watch does as a los connector.
 
 ## [0.1.0] - 2026-12-20
 

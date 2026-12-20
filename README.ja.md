@@ -103,65 +103,11 @@ Slack の呼び出しは、サーバ全体で間を空けます。履歴とス�
 
 ## los で使う
 
-los は両方を使います。MCP サーバは、労働者が投稿に使う手（los 設計 §11.2・§12）として、見張りは、返事・反応・話しかけ・DM を持ち帰る入力のコネクタ（§11.1）として使います。どちらも los の外のものなので、コマンドの絶対パスと SHA-256 で登録します。
+見張りは los の入力のコネクタ（`watch --format los`）として、MCP サーバは los の手の 1 つとして使えます。los への登録の書き方（設定ファイル・鍵の置き場所・los が確かめるハッシュ）は los の側で説明するものなので、los の文書を見てください。
 
-```bash
-shasum -a 256 /path/to/slack-bot-mcp
-```
+los のコネクタとしての見張りのふるまい：
 
-**SHA-256 は版が変わるたびに変わります**（`brew upgrade` の後も）。los はハッシュの違うコマンドを起動しないので、更新したら新しいハッシュを登録し直してください。
-
-鍵は `keys/<労働者>/` に置きます。ここでは `slack-bot` にボットのトークン、`slack-app` に接続用のトークンを置きます。los は鍵を、MCP サーバには名前を大文字にして `-` を `_` にした環境変数（`slack-bot` → `SLACK_BOT`）で、コネクタにはその前に `LOS_KEY_` を付けた環境変数（`LOS_KEY_SLACK_BOT`）で渡します。
-
-MCP サーバと手は `config.toml` に書きます。
-
-```toml
-[servers.slack]
-command = "/path/to/slack-bot-mcp"
-args = ["mcp", "--bot-token-env", "SLACK_BOT"]
-sha256 = "<SHA-256>"
-keys = ["slack-bot"]
-
-[hands.slack-out]
-server = "slack"
-retention = "keep"
-[hands.slack-out.tools]
-post_message = { role = "output", target_arg = "channel", text_arg = "text", thread_arg = "thread_ts", result_id = "ts" }
-add_reaction = { role = "write", target_arg = "channel" }
-read_thread = "read"
-read_channel = "read"
-search_slack = "read"
-```
-
-手から使えるのは、書いた道具だけです。`update_message`・`delete_message`・`upload_file` は、労働者に持たせたいときだけ書きます。書くなら、どれも `role = "write"` と `target_arg = "channel"` です。
-
-手段と見張りは `workers/<労働者>.toml` に書きます。
-
-```toml
-[means.slack]
-output_hand = "slack-out"
-capabilities = ["reply"]
-supervisor_identities = ["<あなたの Slack の利用者 ID>"]
-self_identities = ["<ボットの利用者 ID>"]
-
-[[connectors]]
-name = "slack-watch"
-command = "/path/to/slack-bot-mcp watch --format los --means slack --bot-token-env LOS_KEY_SLACK_BOT --app-token-env LOS_KEY_SLACK_APP"
-sha256 = "<SHA-256>"
-keys = ["slack-bot", "slack-app"]
-means = "slack"
-[connectors.kinds."slack.mention"]
-fields = { author = { type = "id" }, channel = { type = "id" }, external_id = { type = "id" }, thread_ts = { type = "id" }, action_token = { type = "id" } }
-[connectors.kinds."slack.dm"]
-fields = { author = { type = "id" }, channel = { type = "id" }, external_id = { type = "id" }, thread_ts = { type = "id" }, action_token = { type = "id" } }
-```
-
-- `<手段>.reply` と `<手段>.reaction` は、その手段を名指したコネクタについて los が自分で宣言します。`<手段>.mention` と `<手段>.dm` は、上のように登録で宣言します。書かなければ、los は話しかけと DM を断ります。
-- ボットの利用者 ID は `slack-bot-mcp doctor` が表示します。
-
-### los のコネクタとしての見張り
-
-- 見張りは los のコネクタの約束（los 設計 §11.1）で話します。
+- 標準入力と標準出力で、los のコネクタの約束で話します。
 - `--means` は手段の名前です（小文字・数字・`_`・`-`、64 文字まで。既定は `slack`）。種類は `<手段>.reply`・`<手段>.reaction`・`<手段>.mention`・`<手段>.dm` で、los は、登録でその手段を名指したコネクタからだけ受けます。**`means` を付けて登録してください。** 書かないと、los は見張る投稿を知らせてこないので、返事も反応も届かず、途切れた後の読み直しもしません。届くのは、スレッドの外の話しかけと DM を、そのとき受けた分だけです。
 - 話しかけと DM には、Slack が付けてきたときは `action_token` を添えます（`search_slack` に使います）。途切れた後に読み直したものには付きません（Slack の履歴に残らないため）。ボットが見張るスレッドの中の話しかけは、話しかけではなく返事として送ります。
 - トークンは両方要ります。接続用のトークンで Socket Mode の接続を開き、ボットのトークンで、途切れていた間の分を読み直します。見張りは Slack に書きません。

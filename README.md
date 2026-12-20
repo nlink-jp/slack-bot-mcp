@@ -103,65 +103,11 @@ These rates are those of an app created from the manifest in your own workspace.
 
 ## Use it with los
 
-los uses both halves: the MCP server as the hand the worker posts through (los design §11.2, §12), and the watch as the input connector that brings replies, reactions, mentions and DMs back (§11.1). Both are outside to los, so each is registered with its command's absolute path and SHA-256:
+The watch is an input connector for los (`watch --format los`), and the MCP server can be one of los's hands. How to register them in los (its settings files, where the keys go, the hash los checks) is los's to describe: see los's documentation.
 
-```bash
-shasum -a 256 /path/to/slack-bot-mcp
-```
+What the watch does as a los connector:
 
-**The SHA-256 changes with every new version** (after `brew upgrade` too): los refuses to start a command whose hash differs, so register the new hash after updating.
-
-The keys go in `keys/<worker>/`; here `slack-bot` holds the bot token and `slack-app` the connection token. los passes a key to an MCP server as its name in upper case with `-` as `_` (`slack-bot` → `SLACK_BOT`), and to a connector as `LOS_KEY_` followed by the same (`LOS_KEY_SLACK_BOT`).
-
-The MCP server and the hands, in `config.toml`:
-
-```toml
-[servers.slack]
-command = "/path/to/slack-bot-mcp"
-args = ["mcp", "--bot-token-env", "SLACK_BOT"]
-sha256 = "<SHA-256>"
-keys = ["slack-bot"]
-
-[hands.slack-out]
-server = "slack"
-retention = "keep"
-[hands.slack-out.tools]
-post_message = { role = "output", target_arg = "channel", text_arg = "text", thread_arg = "thread_ts", result_id = "ts" }
-add_reaction = { role = "write", target_arg = "channel" }
-read_thread = "read"
-read_channel = "read"
-search_slack = "read"
-```
-
-Only the tools written are usable from the hand. Leave out `update_message`, `delete_message` and `upload_file` unless the worker should have them; each, if written, is `role = "write"` with `target_arg = "channel"`.
-
-The means and the watch, in `workers/<worker>.toml`:
-
-```toml
-[means.slack]
-output_hand = "slack-out"
-capabilities = ["reply"]
-supervisor_identities = ["<your Slack user ID>"]
-self_identities = ["<the bot's user ID>"]
-
-[[connectors]]
-name = "slack-watch"
-command = "/path/to/slack-bot-mcp watch --format los --means slack --bot-token-env LOS_KEY_SLACK_BOT --app-token-env LOS_KEY_SLACK_APP"
-sha256 = "<SHA-256>"
-keys = ["slack-bot", "slack-app"]
-means = "slack"
-[connectors.kinds."slack.mention"]
-fields = { author = { type = "id" }, channel = { type = "id" }, external_id = { type = "id" }, thread_ts = { type = "id" }, action_token = { type = "id" } }
-[connectors.kinds."slack.dm"]
-fields = { author = { type = "id" }, channel = { type = "id" }, external_id = { type = "id" }, thread_ts = { type = "id" }, action_token = { type = "id" } }
-```
-
-- los declares `<means>.reply` and `<means>.reaction` itself for a connector that names the means; `<means>.mention` and `<means>.dm` are declared in the registration, as above. Leave them out to have los refuse mentions and DMs.
-- The bot's user ID is shown by `slack-bot-mcp doctor`.
-
-### The watch as a los connector
-
-- The watch speaks the los connector contract (los design §11.1).
+- It speaks the los connector contract on its standard input and output.
 - `--means` is the means's name (lowercase letters, digits, `_` and `-`, at most 64; default `slack`). The kinds are `<means>.reply`, `<means>.reaction`, `<means>.mention` and `<means>.dm`; los takes them only from a connector whose registration names that means. **Register it with `means`.** Without it, los never says which posts to watch: no reply or reaction is reported, nothing is read back after a gap, and only mentions and DMs outside threads arrive, as they come.
 - A mention or DM carries the `action_token` Slack gave with it, when it did, for `search_slack`. One read back after a gap has none: Slack's history does not keep it. A reply inside a thread the bot watches is reported as a reply, not a mention.
 - Both tokens are needed: the connection token opens the Socket Mode connection, and the bot token reads back what a gap missed. The watch never writes to Slack.
