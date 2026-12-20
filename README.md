@@ -155,7 +155,7 @@ fields = { author = { type = "id" }, channel = { type = "id" }, external_id = { 
 ### The watch as a los connector
 
 - The watch speaks the los connector contract (los design §11.1).
-- `--means` is the means's name (lowercase letters, digits, `_` and `-`, at most 64; default `slack`). The kinds are `<means>.reply`, `<means>.reaction`, `<means>.mention` and `<means>.dm`; los takes them only from a connector whose registration names that means. **Without `means`, los never says which posts to watch, and no reply or reaction is reported** (mentions and DMs still are).
+- `--means` is the means's name (lowercase letters, digits, `_` and `-`, at most 64; default `slack`). The kinds are `<means>.reply`, `<means>.reaction`, `<means>.mention` and `<means>.dm`; los takes them only from a connector whose registration names that means. **Register it with `means`.** Without it, los never says which posts to watch: no reply or reaction is reported, nothing is read back after a gap, and only mentions and DMs outside threads arrive, as they come.
 - A mention or DM carries the `action_token` Slack gave with it, when it did, for `search_slack`. One read back after a gap has none: Slack's history does not keep it. A reply inside a thread the bot watches is reported as a reply, not a mention.
 - Both tokens are needed: the connection token opens the Socket Mode connection, and the bot token reads back what a gap missed. The watch never writes to Slack.
 - The state is kept in `LOS_STATE_DIR`, which los gives; it is locked, so a second watch on the same directory refuses to start.

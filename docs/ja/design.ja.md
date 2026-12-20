@@ -161,7 +161,7 @@ app_token = "xapp-…"              # watch に使うときだけ
 - **`post_message`** `{channel, text, blocks?, thread_ts?}`
   - `text` は 1〜40,000 文字（Slack は超えた分を黙って切るので、こちらで断る）。`blocks` は JSON の配列で 50 個まで、中身は Slack に任せる。`blocks` があるときの `text` は、通知と読み上げに使われる代わりの文である（説明に書く）。
   - `thread_ts` があるときは、投稿の前に `conversations.replies`（`ts` = `thread_ts`、`limit` = 1）で、その投稿がチャンネルに在ることを確かめる。`thread_not_found` なら何も投稿せず `invalid_arguments`（「`thread_ts` の投稿がこのチャンネルに無い」）。Slack は在らない `thread_ts` を断らず、チャンネルにふつうの投稿として出すからである（実測 [2026-12-20 出力の中核](work/2026-12-20-output-core-measurements.ja.md)）。チャンネルの誤り（`not_in_channel` など）はそのまま返す。
-  - 履歴を読む権限（`*:history`）が 1 つも無いとき、または確かめが `missing_scope` になったときは、確かめずに投稿し、答えの `message.thread_ts` で行き先を見る。スレッドに入らなかったら、結果に `"in_thread": false` と「`thread_ts` の投稿が見つからず、チャンネルに投稿された」という `note` を付ける。
+  - 履歴を読む権限（`*:history`）が 1 つも無いとき、または確かめが `missing_scope` になったときは、確かめずに投稿し、答えの `message.thread_ts` で行き先を見る。スレッドに入らなかったら、結果に `"in_thread": false` と「`thread_ts` の投稿が見つからず、チャンネルに投稿された」という `note` を付ける。確かめた後でもスレッドに入らなかったときは（確かめと投稿の間に親が消されたなど）、「スレッドでなくチャンネルに投稿された」という `note` を付ける。
   - 結果 `{"channel", "ts", "thread_ts"?}`。`thread_ts` は実際に入ったスレッドの親の `ts`（返事を指すと親のスレッドに入るので、渡したものと違うことがある。同じ実測）。los は `result_id = "ts"`。
   - DM のチャンネル（`D…`）にも書ける。ただし、ボットが入っている DM（人が始めた DM）だけで、新しく DM を始めることはできない（`im:write` を求めない）。
 - **`update_message`** `{channel, ts, text, blocks?}` → `{"channel", "ts"}`。他人の投稿は Slack が断る（`cant_update_message` → `slack_error`）。
@@ -174,7 +174,7 @@ app_token = "xapp-…"              # watch に使うときだけ
   - 結果：`messages`（新しい順）の各要素は `ts`・`user` か `bot_id`・`text`・`thread_ts`・`reply_count`・`reactions`（`name` と `count`）・`files`（`name` だけ）。`next_cursor`。
 - **`read_thread`** `{channel, thread_ts, limit?, cursor?, message_ts?, text_offset?}`
   - 既定：スレッドの親と返事（古い順）。形は `read_channel` と同じ。
-  - `message_ts` を渡すと、その 1 件の `text` を `text_offset`（既定 0）から 16,000 文字返し、続きがあれば `next_offset` を付ける。チャンネルの投稿も、`thread_ts` に同じ `ts` を渡せば読める。
+  - `message_ts` を渡すと、その 1 件の `text` を `text_offset`（既定 0）から 16,000 文字返し、続きがあれば `next_offset` を付ける。チャンネルの投稿も、`thread_ts` に同じ `ts` を渡せば読める。`message_ts` と `limit`・`cursor` は一緒に渡せず、`text_offset` は `message_ts` と一緒のときだけ受ける（`invalid_arguments`）。
 - **`search_joined`** `{query, channels?, days?, limit?}`
   - `query` は 1〜200 文字。大文字小文字を区別しない部分一致（Unicode の小文字にそろえて比べる）。
   - `channels` は 20 個まで。省けば、ボットが入っているチャンネルと DM のうち、一覧の権限（`…:read`）と読む権限（`…:history`）の両方がある種類のものすべて（`users.conversations`。アーカイブされたものは除く）。読む権限だけがある種類は探さず、`note` でその種類を伝える（`channels` で名指せば読める）。Slackbot（`USLACKBOT`）との DM も除く。一覧には出るが、ボットのトークンでは読めない（段 3 の確かめ）。
@@ -187,7 +187,7 @@ app_token = "xapp-…"              # watch に使うときだけ
   - `limit` は 1〜20（省けば Slack の既定の 20）、`cursor` はほかの道具と同じく問い合わせ（`query`）に結び付けて包む。どちらも効くことを実測した（M6：別の問い合わせに渡した `cursor` は黙って 0 件になり、21 は黙って 20 になる）。`action_token` は結び付けに含めない（新しいもので同じ検索を続けられる）。`channel_types` は受けない（実測 M3）。
   - 応答に `page_limit_reached: true` があれば、`next_cursor` を返さず、「これ以上のページは Slack が返さない」と結果に書く（文書）。
   - `invalid_action_token` は `action_token_expired` として返し、「`action_token` は受け取ってから 20〜30 分ほどで使えなくなる。新しい話しかけが要る」と書く。
-  - 結果：投稿の一覧（`channel`・`ts`・`user`・`text`（1 段目の上限）・`permalink`）。
+  - 結果：投稿の一覧（`channel`・`ts`・`user`・`text`（1 段目の上限）・`permalink`）。`channel` か `ts` の形が合わない一致は、結果に入れない。
 - **`list_channels`** `{limit?, cursor?}` → `users.conversations`（権限のある種類だけ）。各要素は `id`・`name`・`is_private`・`is_im`・`user`（DM の相手）。`limit` は 1〜200、既定 100。
 - **`get_user`** `{user}` → `id`・`name`・`real_name`・`display_name`・`is_bot`・`tz`。
 - **`upload_file`** `{work_dir, path, channel, thread_ts?, title?, initial_comment?}`
@@ -210,12 +210,13 @@ app_token = "xapp-…"              # watch に使うときだけ
 ### 4.1 起動
 
 1. トークンを決める（両方）。状態のディレクトリを決める：`--format los` では `LOS_STATE_DIR`（無ければ誤り）。jsonl では `--state-dir`、無ければ `~/Library/Application Support/slack-bot-mcp/state/<プロファイルの名前>/`（0700。トークンを環境変数で名指したときは `env`）。
+   `--means` は los の形だけ、`--state-dir` は jsonl の形だけが受け、`LOS_STATE_DIR` と `--state-dir` は絶対パスでなければ断る。
 2. 同じ状態のディレクトリを使う別の `watch` を断る：`state.lock` を `flock` で取る。取れなければ終わる。
-3. `auth.test`（ボット）でボットの利用者 ID（`U…`）とボットの ID（`B…`）を得る。
+3. `auth.test`（ボット）でボットの利用者 ID（`U…`）とボットの ID（`B…`）を得る。断られたら、標準エラーに書いて終わる（los の形でも `health` は出さない。los は止まったコネクタを起こし直し、1 時間動かなければ監督者に知らせる。los 設計 §11.1）。
 4. 状態を読む（§4.7）。
 5. 送り届けの列の残りを送り始める（los の形）。
 6. 接続を始める（§5）。つながったら読み直しを始める（§4.5）。
-7. los の形：標準入力を読む（§6.1）。最初の `watch` が届くまでは、返事と反応になりうる知らせ（ボット以外の人の、スレッドの中の投稿と反応）をメモリに置く（1,000 件まで。超えたら古いものから捨てて、標準エラーに 1 回だけ残す）。メンションと DM は待たずに送る。置いた知らせにも Slack に受け取りを返すが、そのとき `uncovered_since` を、置いた知らせの時刻との早い方にする（§4.5）。こうすると、置いた分・捨てた分・その間に落ちた分は、どれも読み直しの範囲に入る。最初の `watch` が届いたら、置いたものを分け直し、読み直しを始める。最初の `watch` が届くまでは、読み直しが終わっても `uncovered_since` を空にしない。los は、登録に `means` が無いと `watch` を送らない（los 設計 §11.1）。そのときは返事と反応は知らせず、メンションと DM だけが届く（README に書く）。
+7. los の形：標準入力を読む（§6.1）。最初の `watch` が届くまでは、返事と反応になりうる知らせ（ボット以外の人の、スレッドの中の投稿と反応）をメモリに置く（1,000 件まで。超えたら古いものから捨てて、標準エラーに 1 回だけ残す）。スレッドの外のメンションと DM は待たずに送る。スレッドの中のメンションと DM も置く（その親が見張る投稿なら、返事として送るため）。最初の `watch` の後で、親が見張る投稿でなければメンションか DM として送る。置いた知らせにも Slack に受け取りを返すが、そのとき `uncovered_since` を、置いた知らせの時刻との早い方にする（§4.5）。こうすると、置いた分・捨てた分・その間に落ちた分は、どれも読み直しの範囲に入る。最初の `watch` が届いたら、置いたものを分け直し、読み直しを始める。最初の `watch` が届くまでは、読み直しが終わっても `uncovered_since` を空にしない。los は、登録に `means` が無いと `watch` を送らない（los 設計 §11.1）。そのときは返事と反応は知らせず、届くのはスレッドの外のメンションと DM を生で受けた分だけで、読み直しも始まらない（README に書き、`means` を付けて登録するよう求める）。
 
 ### 4.2 知らせの分け方（events）
 
