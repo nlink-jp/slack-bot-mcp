@@ -46,12 +46,15 @@ var (
 	UsersConversations     = Method{core.Method{Name: "users.conversations"}}
 	UsersInfo              = Method{core.Method{Name: "users.info"}}
 	AssistantSearchContext = Method{core.Method{Name: "assistant.search.context"}}
+	// AppsConnectionsOpen takes the connection token (xapp), not the bot's.
+	AppsConnectionsOpen = Method{core.Method{Name: "apps.connections.open"}}
 )
 
 // Reader calls the methods that do not write.
 type Reader struct{ c *core.Client }
 
-// NewReader returns a Reader with the bot token.
+// NewReader returns a Reader with a token: the bot token, or the connection
+// token for AppsConnectionsOpen.
 func NewReader(token string, o Options) *Reader { return &Reader{core.New(token, o)} }
 
 // Call calls m.
