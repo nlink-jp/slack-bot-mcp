@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -103,7 +105,13 @@ func New(o Options) *Sink {
 	var saved struct {
 		Seq int64 `json:"seq"`
 	}
-	o.Dir.Read(state.SeqFile, &saved)
+	_, statErr := os.Stat(filepath.Join(o.Dir.Path(), state.SeqFile))
+	if !o.Dir.Read(state.SeqFile, &saved) && statErr == nil {
+		// seq.json was there and could not be read: go on past any seq
+		// it may have given, so none is given twice (design §6.1).
+		saved.Seq = time.Now().UnixMilli()
+		o.Log(fmt.Sprintf("los: %s could not be read; seq goes on from %d", state.SeqFile, saved.Seq))
+	}
 	s.seq = max(saved.Seq, s.queue.LastSeq())
 	return s
 }

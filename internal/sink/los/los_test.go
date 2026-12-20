@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -184,6 +185,20 @@ func TestQueueSurvivesARestartWithTheSameSeq(t *testing.T) {
 	s.Offer(reply("1797744425.000004", "d"))
 	if m := sv.next(); m["seq"] != float64(4) {
 		t.Fatalf("seq after an empty queue: %v", m)
+	}
+	sv.send(`{"type":"ack","seq":4}`)
+	eventually(t, func() bool { return s.Queued() == 0 })
+
+	// seq.json broken, the queue empty: the seq goes on past any given.
+	sv.cancel()
+	<-sv.done
+	dir.Close()
+	os.WriteFile(filepath.Join(path, state.SeqFile), []byte("{"), 0o600)
+	dir, _ = state.Open(path)
+	s, sv = start(t, dir, Options{})
+	s.Offer(reply("1797744425.000005", "e"))
+	if m := sv.next(); m["seq"].(float64) <= 4 {
+		t.Fatalf("seq after a broken seq.json: %v", m)
 	}
 }
 
