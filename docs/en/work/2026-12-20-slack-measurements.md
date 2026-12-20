@@ -44,7 +44,7 @@ The bot posted to the private channel; the person replied in its thread, reacted
 | A DM to the bot | `message` (`channel_type: im`) | under 1 s |
 
 - The `hello` on connecting carries `num_connections` (the number of connections of the same app) and `debug_info.approximate_connection_time` (18,060 seconds, about 5 hours, in this measurement).
-- The bot's own posts also arrive as notices. The product drops them.
+- The bot's own posts also arrive as notices (with no `subtype`, and with `bot_id` and `user`). The product drops them.
 - A mention arrives as two notices. The product merges them into one.
 - Reconnecting right after the process was stopped (cut without the closing procedure) gave `num_connections: 1`. The stopped connection was not counted.
 

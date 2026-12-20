@@ -1,0 +1,425 @@
+# Detailed design: slack-bot-mcp
+
+> Status: Draft (2026-12-20)
+> Components and the reasons for decisions: [architecture](architecture.md)
+
+Per component: inputs, outputs, procedure, bounds, handling of errors and hostile input, and tests. What decides a test's expected result is never taken from the implementation, but from the RFCs, Slack's documentation, the measurement record and the los contract.
+
+## 1. Commands and configuration (config)
+
+### 1.1 Commands
+
+```
+slack-bot-mcp mcp     [--profile <name>] [--bot-token-env <name>]
+slack-bot-mcp watch   [--profile <name>] [--bot-token-env <name>] [--app-token-env <name>]
+                      --format los|jsonl [--means <name>] [--state-dir <path>]
+slack-bot-mcp profile add <name> | list | remove <name>
+slack-bot-mcp doctor  [--profile <name>] [--bot-token-env <name>] [--app-token-env <name>] [--socket]
+slack-bot-mcp --version
+```
+
+- `--version` prints the version and exits. The organization's CONVENTIONS require it of a CLI, and `make verify-release` and `brew test` use it (outside the RFP's commands, but an organization rule). `doctor` also prints the version on its first line.
+- `--means` is the kind prefix of the los format's stimuli (default `slack`; §6.1). It follows los's rule for means names, `^[a-z0-9][a-z0-9_-]{0,63}$` (los `internal/data/ids.go`); otherwise start-up is refused.
+- Arguments are read with the standard library's `flag`. Flags after the first non-flag are read again too (knowledge "Go's `flag` stops at the first non-flag").
+- A string flag given an empty value is refused, whatever the flag (checked once at the command's entry; knowledge "A named settings file that is absent is an error").
+- If an unknown flag's name contains a space, say "put the flag and its value in separate elements" (knowledge "A registration's `args` does not pass through a shell").
+
+### 1.2 Settings file
+
+```toml
+default_profile = "news"          # optional
+
+[profiles.news]
+bot_token = "xoxb-…"
+app_token = "xapp-…"              # only when used for watch
+```
+
+- Search order: `$XDG_CONFIG_HOME/slack-bot-mcp/config.toml` (when `XDG_CONFIG_HOME` is set) → `~/.config/slack-bot-mcp/config.toml` → `~/Library/Application Support/slack-bot-mcp/config.toml`. Only the first that exists is read.
+- `Lstat` before reading; refuse anything that is not a regular file. Refuse if any of `0077` is in the mode, and suggest `chmod 600`.
+- Read strictly with `nlink-jp/toml` (an unknown key is an error that names it). Profile names are `[A-Za-z0-9_-]{1,64}`.
+- Refuse a file over 1 MiB.
+
+### 1.3 Deciding the tokens
+
+For each token (bot and connection), in this order:
+
+1. The environment variable named by `--bot-token-env` (`--app-token-env`). If named but absent or empty, an error that gives the name.
+2. Without such a name, the profile from `--profile` (or `default_profile`). A named profile that is absent is an error. With no settings file and nothing named: "no token".
+
+Environment variables with fixed names (`SLACK_BOT_TOKEN` and the like) are not read unless named. If another bot's tool (the organization's slack-router, for example) uses the same name, an explicit `--profile` would silently be replaced by another bot's token (independent verification finding 5).
+
+- Shape check: the bot token starts with `xoxb-` and the connection token with `xapp-`, printable ASCII, 8–512 characters. If not, say only where it was read; never the value.
+- `mcp` needs only the bot token; `watch` needs both. `watch` does not start if either is missing.
+
+### 1.4 profile
+
+- `add <name>`: reads the bot token and the connection token without echo (terminal echo turned off through `syscall` ioctls on darwin and linux; if not a terminal, one line from standard input). The connection token can be skipped with an empty line. Shapes are checked before writing. An existing name asks whether to overwrite (refused when not a terminal).
+- `list`: only the names, which tokens each has, and which is the default.
+- `remove <name>`.
+- Writing: create `~/.config/slack-bot-mcp/` with 0700, write a temporary file in the same directory with 0600, `fsync`, then rename. The mode is set explicitly (knowledge "Safe replacement by rename drops the mode"). If reading currently uses a settings file elsewhere, refuse and say that writing would change which file is read.
+
+### 1.5 doctor
+
+Checks in order and prints for each "good / bad, and what to do next". No token value is printed. The first line is the version.
+
+1. The settings file path read (or the list of paths searched) and its mode. Where each token was read.
+2. `auth.test` (bot): workspace, the bot's user ID, the bot ID.
+3. The token's permissions: the difference from the bundled manifest's permissions; missing permissions and the tools they hide.
+4. The tools that would be shown (the same decision as `tools`).
+5. Only with `--socket` (the connection-token part of RFP §2's "token check"): call `apps.connections.open` with the connection token, connect, wait for the greeting, print `num_connections`, close. If 2 or more, print "another watch is running". Notices that arrive are not acknowledged (Slack resends them to another connection). It is not done by default because, while connected, notices may be split toward it.
+6. One line on the limit of reading again (architecture §5.4).
+
+## 2. slackapi
+
+### 2.1 Calls
+
+- `POST https://slack.com/api/<method>` with `Authorization: Bearer <token>`. Arguments as `application/x-www-form-urlencoded`; only `chat.postMessage` and `chat.update`, which send Block Kit, use `application/json; charset=utf-8`.
+- The base URL can be replaced (for tests). Anything other than `https` is accepted only in a test build.
+- Each request has a 30-second deadline. Up to 8 MiB of the body is read; beyond that, `bad_response`.
+- Methods come from a closed list (§2.4). There is no path to call a method outside it.
+
+### 2.2 Rate limits
+
+- On 429, wait `Retry-After` (seconds, integer) and resend. At most 3 times per call and 60 seconds of waiting in total; beyond that, `rate_limited` (with `retry_after`). A missing or unreadable `Retry-After` counts as 30 seconds.
+- The wait ends with the call's ctx. The state while waiting lives only within that call.
+- The watch's reading again limits itself to 40 calls a minute (Tier 3 is 50+ a minute; §4.5).
+
+### 2.3 Responses and errors
+
+- `ok: true`: return the body. Return the `X-Oauth-Scopes` header as a set, split on commas with spaces removed.
+- `ok: false`: sort `error` into kinds:
+
+| Slack `error` | Kind |
+|---|---|
+| `invalid_auth`, `not_authed`, `account_inactive`, `token_revoked`, `token_expired` | `auth` |
+| `missing_scope` (with `needed`) | `missing_scope` |
+| `channel_not_found`, `not_in_channel` | `not_in_channel` ("the bot is not in that channel, or the channel does not exist"; measurement M1 cannot tell them apart) |
+| `ratelimited` | `rate_limited` |
+| `invalid_action_token` | `invalid_action_token` |
+| `not_allowed_token_type` | `auth` (the wrong kind of token) |
+| anything else | `slack_error` (Slack's name as is in `details.slack_error`) |
+
+- A body that is not JSON, or has no `ok`: `bad_response`. Unreachable or timed out: `unreachable`.
+- When error text includes a URL, the query part (from `?`) is removed. Go's `url.Error` quotes the whole URL, and the URL from `apps.connections.open` carries the connection ticket (`ticket`) (knowledge "Go's `url.Error` quotes the whole URL").
+
+### 2.4 Methods
+
+| Method | Used by | Writes |
+|---|---|---|
+| `auth.test` | all | |
+| `chat.postMessage`, `chat.update`, `chat.delete` | tools | writes |
+| `reactions.add` | tools | writes |
+| `conversations.history`, `conversations.replies` | tools, catchup | |
+| `reactions.get` | catchup | |
+| `users.conversations` | tools, catchup | |
+| `users.info` | tools | |
+| `assistant.search.context` | tools | |
+| `files.getUploadURLExternal`, `files.completeUploadExternal` (and sending the body to the returned URL) | tools | writes |
+| `apps.connections.open` (connection token) | socketmode, doctor | |
+
+The client handed to `watch` is a type that accepts only the methods without the "writes" mark (`slackapi.Reader`). The writing methods are on another type (`slackapi.Writer`), which the `watch` package does not import. A test checks this (§8.1).
+
+## 3. tools (MCP tools)
+
+### 3.1 Start-up
+
+1. Decide the token (§1.3).
+2. Call `auth.test`. On failure, write the reason and "run `slack-bot-mcp doctor`" to standard error and exit (before the MCP handshake).
+3. Decide the tools to register from the permission set (§3.2).
+4. `mcptool.New` → `mcptool.Add` per tool → `serve.Run`.
+
+### 3.2 Tools and the permissions they need
+
+| Tool | Registered when (permissions) |
+|---|---|
+| `post_message`, `update_message`, `delete_message` | `chat:write` |
+| `add_reaction` | `reactions:write` |
+| `read_channel`, `read_thread` | any of `channels:history`, `groups:history`, `im:history` |
+| `search_joined` | any of the above, and any of `channels:read`, `groups:read`, `im:read` |
+| `search_slack` | `search:read.public` |
+| `list_channels` | any of `channels:read`, `groups:read`, `im:read` |
+| `get_user` | `users:read` |
+| `upload_file` | `files:write` |
+| `get_usage` | always |
+
+If the permission for one kind of channel is missing, a call on that kind is refused by Slack with `missing_scope`, which is returned as is.
+
+### 3.3 Response size (three tiers)
+
+1. **One message's text:** a post's `text` up to 4,000 characters. Beyond that, add `text_truncated: true` and `text_length`. The rest can be read with `read_thread`'s `message_ts` and `text_offset` (§3.4).
+2. **Other strings written by others:** names, titles, file names and other strings outside tier 1 are cut to 300 characters after the result is built, and the names of the cut fields are listed in `truncated_fields`.
+3. **Ceiling:** if the serialized result exceeds 256 KiB, drop messages from the end of the list until it fits, write the number dropped in `omitted`, and return no `next_cursor` (the position after the dropped part cannot be stated correctly). Instead, say "read the same range again with a lower `limit`". If it still does not fit, `response_too_large`.
+
+### 3.4 Tool details
+
+Every tool's input has `additionalProperties: false`.
+
+**Cursors:** Slack's cursor is never passed through as is. It is returned as `base64url(JSON{"t": tool, "q": query (channel, thread_ts, …), "c": Slack's cursor})`, and on receipt the tool and the query must match. Otherwise `invalid_arguments` ("this cursor belongs to another query"). When Slack returns an empty cursor, no `next_cursor` is returned (knowledge "Bind the cursor to the query").
+
+Channels are checked against `^[CGD][A-Z0-9]{2,20}$`, `ts` against `^\d{10}\.\d{6}$`, users against `^[UW][A-Z0-9]{2,20}$`; a mismatch is `invalid_arguments`.
+
+- **`post_message`** `{channel, text, blocks?, thread_ts?}`
+  - `text` is 1–40,000 characters (Slack silently cuts what is beyond, so we refuse). `blocks` is a JSON array of at most 50; its contents are left to Slack. With `blocks`, `text` is the fallback used for notifications and screen readers (said in the description).
+  - Result `{"channel", "ts"}`. los uses `result_id = "ts"`.
+  - DM channels (`D…`) can be written to — but only DMs the bot is in (ones a person opened). A new DM cannot be opened (`im:write` is not requested).
+- **`update_message`** `{channel, ts, text, blocks?}` → `{"channel", "ts"}`. Slack refuses others' posts (`cant_update_message` → `slack_error`).
+- **`delete_message`** `{channel, ts}` → `{"deleted": true}`.
+- **`add_reaction`** `{channel, ts, name}`
+  - `name` has surrounding `:` removed and is checked against `^[a-z0-9_+'\-]{1,100}(::skin-tone-[2-6])?$`.
+  - `already_reacted` is not an error: `{"added": false, "already": true}`.
+- **`read_channel`** `{channel, limit?, cursor?, oldest?, latest?}`
+  - `limit` 1–100, default 20. `oldest` and `latest` in `ts` form.
+  - Result: `messages` (newest first), each with `ts`, `user` or `bot_id`, `text`, `thread_ts`, `reply_count`, `reactions` (`name` and `count`), `files` (`name` only); `next_cursor`.
+- **`read_thread`** `{channel, thread_ts, limit?, cursor?, message_ts?, text_offset?}`
+  - Default: the thread's parent and replies (oldest first), in `read_channel`'s shape.
+  - With `message_ts`, returns that one message's `text` from `text_offset` (default 0), 16,000 characters, with `next_offset` if more remains. A channel post can be read too by passing its `ts` as `thread_ts`.
+- **`search_joined`** `{query, channels?, days?, limit?}`
+  - `query` 1–200 characters. Case-insensitive substring match (compared after Unicode lowercasing).
+  - `channels` up to 20. If omitted, every channel and DM the bot is in (`users.conversations`).
+  - `days` 1–30, default 7. `limit` 1–100, default 20.
+  - Per call, at most 40 Slack calls and 5,000 messages read. On hitting either, stop and add `incomplete: {"reason": "call_cap"|"message_cap"|"rate_limited", "channels_unread": [...]}`.
+  - Thread replies are not read (`conversations.history` does not return them). Said in the description.
+  - Result: matching messages (newest first, `read_channel`'s shape plus `channel`) and `scanned` (channels and messages).
+- **`search_slack`** `{action_token, query, limit?, cursor?}`
+  - `action_token` is 1–256 characters of `[A-Za-z0-9.]`. `query` is 1–500 characters.
+  - `limit` (1–20 in the documentation) and `cursor` are declared only after measuring at the start of Phase 3 that they work (development plan). If they do not, they are not declared. `channel_types` is not accepted (measurement M3).
+  - If the response has `page_limit_reached: true`, return no `next_cursor` and say in the result that Slack returns no further pages (documentation).
+  - `invalid_action_token` is returned as `action_token_expired`, saying "an `action_token` stops working about 20–30 minutes after it is received; a new mention or DM is needed".
+  - Result: a list of messages (`channel`, `ts`, `user`, `text` (tier-1 bound), `permalink`).
+- **`list_channels`** `{limit?, cursor?}` → `users.conversations` (only the kinds permitted). Each element has `id`, `name`, `is_private`, `is_im`, `user` (the DM's other party). `limit` 1–200, default 100.
+- **`get_user`** `{user}` → `id`, `name`, `real_name`, `display_name`, `is_bot`, `tz`.
+- **`upload_file`** `{work_dir, path, channel, thread_ts?, title?, initial_comment?}`
+  - `work_dir` is decided with `mcptool/workdir`'s `Resolve`; `path` is relative within it. The resolver is built with `workdir.New`, naming as protected places, via `pathguard.ServerDir`, the three directories searched for the settings file (§1.2) and the jsonl format's default state directory.
+  - The file leaves the machine, so it is judged with `OutboundPath` (refusing the credential floor and the protected places). Paths leading outside, links and non-regular files are refused too. This closes the path by which instructions planted in Slack text could have the settings file (every profile's tokens) posted (independent verification finding 3).
+  - Size up to 50 MiB. `title` up to 255 characters, `initial_comment` up to 4,000.
+  - `files.getUploadURLExternal` (`filename`, `length`) → send the body to the returned URL → `files.completeUploadExternal` (`files`, `channel_id`, `thread_ts`, `initial_comment`).
+  - The body is sent only if the returned URL is `https` with the host `files.slack.com`. No token is attached to that request (the documentation needs no authorization header). Redirects are not followed (knowledge "Credentials may follow a redirect only within the domain that started the request").
+  - Result `{"file_id", "channel", "ts"?}`. A file attached in a thread cannot be broadcast to the channel (RFP §7), so there is no such argument.
+- **`get_usage`** `{}` → the manual (each tool's purpose, the error table, response bounds, and that text read is data written by others).
+
+### 3.5 Tool errors
+
+Returned with `mcptool.NewError`. Codes: `invalid_arguments`, `missing_argument` (mcptool), `auth`, `missing_scope`, `not_in_channel`, `rate_limited` (`retryable: true`), `action_token_expired`, `slack_error`, `unreachable` (`retryable: true`), `bad_response`, `response_too_large`, `file_too_large`, and the `workdir` codes such as `work_dir_required`. The `get_usage` table is held to this list by a test that reads the constants from the source (knowledge "Hold the manual's error table to the code's constants with a test that reads the source").
+
+## 4. watch
+
+### 4.1 Start-up
+
+1. Decide both tokens. Decide the state directory: in `--format los`, `LOS_STATE_DIR` (absent is an error). In jsonl, `--state-dir`, else `~/Library/Application Support/slack-bot-mcp/state/<profile name>/` (0700; `env` when the tokens were named by environment variables).
+2. Refuse another `watch` on the same state directory: take `state.lock` with `flock`; exit if it cannot be taken.
+3. `auth.test` (bot) gives the bot's user ID (`U…`) and bot ID (`B…`).
+4. Read the state (§4.7).
+5. Start sending what is left in the delivery queue (los format).
+6. Start connecting (§5). Once connected, start reading again (§4.5).
+7. los format: read standard input (§6.1). Until the first `watch` arrives, notices that may be replies or reactions (thread posts and reactions by people other than the bot) are held in memory (up to 1,000; beyond, drop the oldest and note it once on standard error). Mentions and DMs are sent without waiting. Held notices are acknowledged to Slack too, and at that moment `uncovered_since` is set to the earlier of itself and the held notice's time (§4.5). So what is held, what is dropped and what is lost in a crash meanwhile all fall within the range read again. When the first `watch` arrives, the held notices are sorted again and reading again starts. Until the first `watch` arrives, a finished reading-again does not clear `uncovered_since`. los sends no `watch` when the registration has no `means` (los design §11.1); then replies and reactions are not reported and only mentions and DMs arrive (said in the README).
+
+### 4.2 Sorting notices (events)
+
+Apply these in order to the `event` inside `events_api`:
+
+1. Compare `event_id` with the last 10,000; drop it if present (still acknowledged).
+2. `message`:
+   - If `user` is the bot's user ID or `bot_id` is the bot's ID, it is the bot's own post: in the jsonl format add it to the record of watched posts (§4.4); do not report it. This check comes before `subtype` (the bot's own post had no `subtype`; checked in the raw frames of measurement M2a).
+   - If `subtype` is present, drop it (`message_changed`, `message_deleted`, `channel_join`, `bot_message` and so on; `file_share` and `thread_broadcast` continue as a person's post).
+   - If `thread_ts` is present and `(channel, thread_ts)` is a watched post → **reply**.
+   - If `channel_type` is `im` → **DM**.
+   - If the text contains `<@bot user ID>` → **mention**.
+   - Otherwise drop.
+3. `app_mention` → **mention**.
+4. `reaction_added`: if `item.type` is `message`, `(item.channel, item.ts)` is a watched post, and `user` is not the bot → **reaction**; otherwise drop.
+5. Any other type is dropped.
+
+A mention arrives as two notices, `message` and `app_mention` (measurement M2a). The last 10,000 `(channel, ts)` are remembered; the first to arrive is reported and the second dropped. Both carried an `action_token` (measurement M3), so the first one's value is used.
+
+A reply to a watched post that contains `<@bot>` is reported once, as a **reply**.
+
+### 4.3 Notice contents
+
+| Notice | Contents |
+|---|---|
+| Reply | `channel`, `ts`, `thread_ts`, `user`, `text` |
+| Reaction | `channel`, `item_ts`, `user`, `reaction` (Slack's name) |
+| Mention | `channel`, `ts`, `thread_ts` (when in a thread), `user`, `text`, `action_token` (when present) |
+| DM | as above |
+
+`text` is Slack's `text` as is (Block Kit contents are not used). Deduplication keys: `msg:<channel>:<ts>` for replies, mentions and DMs; `reaction:<channel>:<item_ts>:<user>:<reaction>` for reactions. The same event gets the same key whether it came live or by reading again.
+
+### 4.4 Watched posts
+
+- los format: the pairs of `target` (channel) and `external_id` (`ts`) in los's `watch` `outputs`. Each `watch` replaces the list. An element whose `target` or `external_id` has the wrong shape is dropped and noted on standard error. At most 2,000 (beyond, the newest 2,000 by `ts` are used and the number left out is noted on standard error). 2,000 comes from the time reading again takes (§4.5 bounds).
+- jsonl format: the bot's own posts (§4.2 step 2 and those found in §4.5 step 2) are recorded as `(channel, ts, time seen)`; those older than 7 days, and the oldest beyond 2,000, are removed.
+- The list is kept in `watched.json` (§4.7). When `watch` arrives, compare with the kept list and read again once only the posts newly in it (§4.5 step 3). After a restart the comparison is with the kept list, so not everything is read again. Without `watched.json` (first run), everything is new.
+
+### 4.5 Reading again (catchup)
+
+**Evidence of being alive, and the range not yet covered:**
+
+- The last time alive is the wall-clock time at which a **frame was received** from a connection (a notice, pong or greeting). It never advances by a timer. Right after waking from sleep, the process still believes its connection is alive, but no frame arrives from a dead connection, so the time stays before the sleep (independent verification finding 1).
+- The start of the range not yet covered (`uncovered_since`) is kept apart from the last time alive (`coverage.json`, §4.7).
+  - When a connection is found dead, or the process starts: if `uncovered_since` is empty, set it to the last time alive. If not empty (an earlier reading-again did not finish), leave it.
+  - When the delivery queue is full and a notice is not acknowledged (§6.1): set `uncovered_since` to the earlier of itself and that notice's time.
+  - Clear `uncovered_since` only when a reading-again ran to the end, the connection stayed alive throughout, no notice went unacknowledged during it, and (in the los format) the first `watch` has arrived. A refresh by `disconnect` is not counted as a break, since the old connection is closed only after the new one is alive.
+  - Notices that reach an old connection after we sent Close cannot be acknowledged (RFC 6455 §5.5.1). They count as unacknowledged, and `uncovered_since` is set to the earlier of itself and their time (Slack resends them to another connection).
+- The range read is `[uncovered_since − 120 s, now]`, but nothing older than 7 days. If `uncovered_since` is older than 7 days, report what could not be read (standard error in the los format, a `gap` line in the jsonl format).
+- With neither `uncovered_since` nor a last time alive (first run), only the watched posts are read again (step 1 below), with `oldest` set to each post's own `ts`.
+
+**Steps:**
+
+1. Per watched post (newest `ts` first): read `conversations.replies(channel, ts, oldest=start)` to the last page and report replies not by the bot. Read `reactions.get(channel, timestamp=ts, full=true)`; report the `(name, person)` pairs that are not the bot's and not in the set already reported, and add them to it. In the jsonl format, the bot's own posts in the threads read are also added to the watched record.
+2. Mentions and DMs: `users.conversations` (the kinds permitted) gives the channels and DMs the bot is in. Read each with `conversations.history(oldest=start)` to the last page. A DM post not by the bot is reported as a DM; a channel post containing `<@bot>` as a mention. If a parent's `latest_reply` is after the start, read that thread with `conversations.replies` and report replies containing `<@bot>` as mentions (threads of watched posts were read in step 1 and are skipped). In the jsonl format, the bot's own posts found here are also added to the watched record and step 1 is run for them (to pick up replies and reactions to posts the MCP server made while the watch was down; independent verification finding 10).
+3. Reading one post again (when a watched post is added): only step 1, for that post, with `oldest` set to its `ts`.
+
+**Bounds and time:** reading again limits itself to 40 Slack calls a minute (Tier 3 is 50+ a minute). A reading-again has no count cap and continues to the end of the range (a cap would either leave what lies beyond it out of the next reading-again, or stop at the same place every time). Pages are read to the end too (`conversations.history` returns newest first, so cutting pages would lose the older side of the range). With N watched posts and M channels and DMs it takes about `(2N + M) ÷ 40` minutes when one page suffices, longer by the extra pages: about 100 minutes for N = 2,000, a few minutes for the usual few dozen. Reading again runs alongside live notices and goes through the same duplicate merging of `events`.
+
+**Restarting it:** reading again starts when a connection is made, when the first `watch` arrives, and when a watched post is added (reading one post). Also, while the connection lives, when a reading-again stopped on a failure (`rate_limited`, `unreachable`, `bad_response`), or when `uncovered_since` is not empty and no reading-again is running, it is restarted at an interval doubling from 1 minute up to 10 minutes. It does not wait for the next connection (refreshes are hours apart, and the range would stay unread all that time).
+
+**Notices from reading again and the delivery queue:** a notice found by reading again waits until the queue has room, then is appended (it has nothing to do with Slack's acknowledgement, so waiting loses nothing). A reaction pair is added to the set of reported pairs only after being appended.
+
+**Set of reactions reported:** at most 1,000 pairs per post. The set of a post that leaves the watched list is discarded.
+
+### 4.6 No writing
+
+The only client the `watch` package uses is `slackapi.Reader` (§2.4).
+
+### 4.7 State files
+
+Kept in the state directory (all 0600; written to a temporary file, `fsync`ed, then renamed):
+
+| File | Contents | Bound |
+|---|---|---|
+| `alive.json` | The time the last frame was received (wall clock, RFC 3339). Written when a frame is received (at most once per 30 seconds) | small |
+| `coverage.json` | `uncovered_since`, the start of the range not yet covered (empty means covered). §4.5 | small |
+| `watched.json` | The last watched list received (los format). §4.4 | 2,000 |
+| `queue.jsonl` | The los format's delivery queue (§6.1), one per line | 10,000 entries, 256 MiB |
+| `reactions.json` | Reaction pairs reported, per post | 2,000 posts, 1,000 pairs |
+| `own_posts.json` | The bot's own posts in the jsonl format | 2,000, 7 days |
+| `state.lock` | Prevents two watches | |
+
+One queue entry is at most about 240 KiB (`text` of 16 KiB plus the base64 of the whole text, at most 160 KB; §6.1). 256 MiB holds over 1,000 entries of that size. An ordinary notice is about 1 KiB, so the count bound takes effect first (knowledge "A record file's bound comes from what its contents can hold, measured in the form written").
+
+A file that cannot be read or has the wrong shape is set aside with `.broken-<time>` added to its name, noted on standard error, and the state starts empty (at most 3 set-aside files are kept). What is missing is picked up by reading again.
+
+## 5. socketmode and wsclient
+
+### 5.1 Connecting
+
+1. `apps.connections.open` (connection token) gives a `wss://…` URL. Refuse unless it is `wss` and the host is `slack.com` or `*.slack.com` (except in a test build).
+2. TCP (15-second deadline) → TLS (`crypto/tls`, server name checked, TLS 1.2 or later) → handshake: `GET <path>?<query>`, `Host`, `Upgrade: websocket`, `Connection: Upgrade`, `Sec-WebSocket-Key` (base64 of 16 random bytes), `Sec-WebSocket-Version: 13`. The response must be `101` with `Upgrade` and `Connection` checked, and `Sec-WebSocket-Accept` equal to `base64(SHA-1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))`. No extension or subprotocol is offered; one in the response is refused.
+3. Wait up to 15 seconds for the `hello` greeting. If `num_connections` exceeds the number of connections this process has open (2 during a refresh), report that another watch is running (standard error in the los format, a `warning` line in the jsonl format).
+
+### 5.2 Frames (RFC 6455 §5)
+
+- Reading: FIN, opcode, mask bit (refuse a masked frame from the server), length (7-bit, 16-bit, 64-bit; refuse a 64-bit length with the top bit set). Refuse if a reserved bit is set.
+- Opcodes: text (1), continuation (0), close (8), ping (9), pong (10). Binary (2) is refused. Control frames are at most 125 bytes and never fragmented.
+- Fragments: joined from the first text frame through continuation frames. One message is at most 1 MiB (beyond, close with 1009 and reconnect). UTF-8 is checked after joining (otherwise 1007).
+- Writing: one writer goroutine writes from a queue of at most 64. Everything is masked (a fresh 4-byte key from `crypto/rand` per frame). A write has a 10-second deadline. If the queue is full, the connection is treated as dead and reconnected (dropping an acknowledgement would make Slack resend anyway, so closing is better than dropping).
+- A ping is answered with a pong of the same payload.
+- Closing (RFC 6455 §5.5.1, §7.1):
+  - On a Close from the server, send back a Close with the same status code if not already sent, and close TCP. That connection is over; reconnect (§5.5).
+  - When closing from our side (standard input closed, a signal, the old connection during a refresh), send Close (1000), wait up to 5 seconds for the server's Close, then close TCP. Notices that arrive meanwhile are handled.
+  - A Close with a 1-byte payload, a status code the standard does not allow, or a reason that is not UTF-8 is answered by closing with 1002.
+
+### 5.3 Liveness
+
+- Ping every 30 seconds. If neither a pong nor any other frame arrives within 15 seconds, the connection is dead. If nothing at all arrives for 60 seconds, it is dead.
+- A dead connection's TCP is closed and a new one opened. After waking from sleep, timers run late by the time they were stopped, and the first ping finds the connection dead (architecture §5.3).
+
+### 5.4 The Socket Mode contract
+
+- `events_api`: pass the payload to `events`; once `sink` has taken it, send `{"envelope_id": "<id>"}`.
+- `disconnect`: for any `reason`, including ones other than `refresh_requested`, `warning`, `too_many_websockets`, open the new connection before closing the old (handling notices the old one receives meanwhile). `link_disabled` means Socket Mode was turned off: do not reconnect; send `health` (`auth`) and check again every 10 minutes.
+- `slash_commands`, `interactive`: acknowledge and drop (the manifest does not subscribe to them, so they should not come).
+- Anything unknown: drop and note.
+
+### 5.5 Reconnecting
+
+- The interval starts at 1 second, doubles up to 5 minutes, with ±20% jitter. After a connection lasting a minute or more, the interval resets.
+- Errors from `apps.connections.open`: `auth` → `health` (`auth`); 429 → keep `Retry-After` and `health` (`rate_limited`); unreachable → `health` (`unreachable`).
+- Once connected, start reading again (§4.5).
+
+## 6. sink
+
+### 6.1 The los format
+
+**Sent (standard output, one per line):**
+
+```json
+{"type":"stimulus","seq":42,"kind":"slack.reply","dedup_key":"msg:C…:1797…","occurred_at":"2026-12-20T05:27:05Z",
+ "fields":{"author":"U…","in_reply_to":"1797742515.905879","external_id":"1797744425.241149"},"text":"…"}
+```
+
+| Kind | `fields` | `text` |
+|---|---|---|
+| `<means>.reply` | `author`, `in_reply_to` (the parent's `ts`), `external_id` (the reply's `ts`) | the text |
+| `<means>.reaction` | `author`, `in_reply_to` (the post's `ts`), `name` (the rewritten name) | none |
+| `<means>.mention`, `<means>.dm` | `author`, `channel`, `external_id`, `thread_ts` (when present), `action_token` (when present) | the text |
+
+- `<means>` is `--means` (default `slack`). los accepts as return-path notices only replies and reactions whose kind prefix matches the registration's `means` (los design §11.1), so the name the supervisor gave the means is passed with `--means`. This also separates two Slack means of one worker.
+- `occurred_at`: from `ts` (UTC) for replies, mentions and DMs. For reactions, from `event_ts` when live, omitted when read again.
+- If `text` exceeds 16 KiB, cut it to 16 KiB (at a UTF-8 boundary) and put the whole text in `original` (base64). Slack text is at most 40,000 characters (RFP §7), at most 160 KB in UTF-8, so the whole text always fits (inside los's 1 MiB bound).
+- Reaction name rewriting: `+1` → `thumbsup` (keeping `::skin-tone-N`). Then any byte not in `[A-Za-z0-9._:-]` becomes `.` and two hex digits. A name over 128 characters is not sent and is noted on standard error.
+- `seq` counts up from 1 and is kept in the state.
+
+**Delivery queue:** a notice is appended to `queue.jsonl` before Slack is acknowledged. Notices are sent one at a time from the head of the queue, waiting for `ack` or `reject`. On `ack` or `reject` (the reason noted on standard error) it is removed. After a restart, sending resumes from the head (with the same `seq`). When the queue reaches 10,000 entries or 256 MiB, new notices are not appended and Slack is not acknowledged. Slack resends; so that what exhausts the resends is picked up by the next reading-again, `uncovered_since` is moved back to that notice's time (§4.5).
+
+**Received (standard input):** lines up to 8 MiB. A longer line is discarded up to its newline, noted on standard error, and reading continues (ending would bring the same line back on every restart by los; the "keep reading" side of knowledge "Bounded line reading"). One `watch` element is about 100 bytes, so 8 MiB is about 80,000 elements, well beyond §4.4's 2,000. Lines are read strictly; an unknown `type` or a malformed line is noted on standard error and dropped. An `ack` or `reject` whose `seq` is not the head of the queue is dropped. When standard input closes, close the connection with the closing procedure (1000), write the state and exit.
+
+**health:** sent only on change. `{"type":"health","ok":false,"reason":"auth|unreachable|rate_limited|bad_response"}`; on recovery `{"type":"health","ok":true}`.
+
+### 6.2 The jsonl format
+
+One per line. `type` is `reply`, `reaction`, `mention`, `dm`, `warning` or `gap`.
+
+```json
+{"type":"reply","channel":"C…","ts":"…","thread_ts":"…","user":"U…","text":"…","dedup_key":"msg:C…:…","occurred_at":"…"}
+{"type":"reaction","channel":"C…","item_ts":"…","user":"U…","reaction":"+1","dedup_key":"reaction:…"}
+{"type":"gap","from":"<time>","to":"<time>","reason":"older_than_7_days"}
+{"type":"warning","reason":"multiple_connections","num_connections":2}
+```
+
+Written means delivered. Standard input is not read. On SIGINT or SIGTERM, send the closing procedure, write the state and exit.
+
+## 7. Hostile input
+
+| Input | Handling |
+|---|---|
+| Slack posts, names, file names | Passed only as data; said in tool descriptions and `get_usage`. Sizes cut per §3.3 and §6.1 |
+| WebSocket frames | Length, opcode, reserved bits, mask, UTF-8 and message bound checked (§5.2) |
+| Socket Mode JSON | Up to 1 MiB, read non-strictly (Slack adds fields, so unknown fields are ignored). A notice whose needed fields have the wrong type is dropped and noted |
+| The URL from `apps.connections.open` | `wss` and Slack's hosts only |
+| los's standard input | §6.1 |
+| Tool arguments from the model | Checked by the shapes in §3.4; `upload_file`'s path by `pathguard` |
+| The settings file | §1.2 |
+
+## 8. Tests
+
+### 8.1 Tests and what decides their expected results
+
+| Component | Test | Decided by |
+|---|---|---|
+| config | Search order, refusing mode 0644, unknown keys, a named env that is missing, empty values, wrongly shaped tokens, replacing HOME and XDG_CONFIG_HOME | This document §1, knowledge |
+| profile | The written file is 0600, confirming an overwrite, non-terminal input | This document §1.4 |
+| slackapi | Against a fake Slack (`httptest`): 429 waits and counts, error sorting, body bound, reading the permission header | This document §2, Slack documentation, measurements M1 and M4 |
+| slackapi | The `watch` package does not import `slackapi.Writer` (checked with `go list -deps`) | Architecture §5.1 |
+| tools | The tool list per permission combination, argument shapes, the three-tier response bound, a cursor refused for another query, error codes matching the `get_usage` table, `tooltest.ProbeMatrix`, `SchemaContract` | This document §3, mcptool |
+| tools (upload_file) | Refusing files in the settings directories, the state directory and the credential floor; refusing URLs other than `files.slack.com` and redirects; no token on the body upload | This document §3.4, pathguard |
+| wsclient | The handshake's `Sec-WebSocket-Accept` (RFC 6455 §1.3 example: `dGhlIHNhbXBsZSBub25jZQ==` → `s3pPLMBiTxaQ9kYGzzhZRbK+xOo=`), the frame examples (§5.7 "Hello": single, masked, fragmented, ping), 64-bit length, reserved bits, bounds, UTF-8 | RFC 6455 |
+| wsclient | Goroutines do not grow against a peer that fills the writer's queue (a server that does not read) | Knowledge |
+| socketmode | Against a fake Socket Mode server (a WebSocket server inside the test): greeting, when the acknowledgement is sent (after the queue write), `disconnect` refresh (no warning for `num_connections: 2` during a refresh), a peer that never pongs, closing (from the server, from our side), reconnection intervals (fake clock) | Slack documentation, RFC 6455 §5.5.1 and §7.1, measurement M2 |
+| socketmode, catchup | **The connection dies while the process lives:** the fake server silently drops the connection (no reading, no writing) and the fake wall clock jumps 10 minutes (standing in for sleep). `alive.json` keeps the time before the drop, the reading-again start is before it, and a reply placed in the fake Slack meanwhile arrives | This document §4.5, RFP success criterion 3 |
+| catchup | When a reading-again is cut off, a notice went unacknowledged because the queue was full, or notices were held before the first `watch`, `uncovered_since` is not cleared and the next reading-again includes that range. A reading-again that fails while the connection lives is restarted after an interval. While the queue is full, reading again waits and does not add reaction pairs to the set. A `disconnect` refresh does not break the clearing condition | This document §4.5 |
+| events | With the frame shapes of measurement M2a (IDs replaced with fakes) as input: sorting, dropping the bot's own posts, a mention's two notices, duplicate `event_id`, a reply containing a mention | Measurements M2a and M2b |
+| catchup | Against a fake Slack: the range start, replies and reactions of watched posts, the difference of reaction pairs, channels and DMs, mentions in threads, the 40-a-minute rate (fake clock), the 7-day boundary, the first run, the bot's own posts made while stopped (jsonl) | This document §4.5 |
+| sink (los) | With a fake supervisor: `stimulus` lines as los design §11.1 says, entries stay queued until `ack`, the same `seq` after a restart, `reject`, exit when standard input closes, over-long lines, reaction name rewriting (`+1`, `+1::skin-tone-3`, names containing `.`, long names), the `--means` prefix, discarding a line over 8 MiB and continuing | los design §11.1 and §2.1, measurement M5 |
+| sink (jsonl) | Line shapes, `gap`, `warning` | This document §6.2 |
+| state | Setting a broken file aside and continuing, bounds, refusing a second watch, mode 0600 | This document §4.7 |
+
+No real workspace, channel or user IDs, and no tokens, go into test inputs.
+
+### 8.2 Tests against real Slack (`make e2e`)
+
+- Run in a dedicated private channel. If the needed environment variables (bot token, connection token, channel, and the token of the person who replies) are missing, fail rather than skip. The person's token is used only to add replies and reactions within the e2e.
+- Tools: post, edit, delete, react, read, file, channel list, user.
+- Watch: replies, reactions, mentions and DMs arrive.
+- **The gap test:** stop the watch, wait 8 minutes, add a reply and a reaction with the person's token, start the watch. The reply and the reaction arrive by reading again (success criterion 3; reproducing measurement M2c).
+- Fixed traps: passing `channel_types` silently returns public results; 👍 arrives as `+1`; replies carry no `action_token`. If one is fixed, log "fixed; update the record" and pass. If one got worse, fail (knowledge "An upstream that silently ignores arguments").

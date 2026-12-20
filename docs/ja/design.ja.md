@@ -1,0 +1,425 @@
+# 詳細設計：slack-bot-mcp
+
+> Status: Draft（2026-12-20）
+> 部品と判断の理由：[アーキテクチャ](architecture.ja.md)
+
+部品ごとに、入力・出力・手順・上限・誤りと悪意のある入力の扱い・試験を書く。試験の「答えを決めるもの」は、実装から取らず、RFC・Slack の文書・実測の記録・los の約束から取る。
+
+## 1. コマンドと設定（config）
+
+### 1.1 コマンド
+
+```
+slack-bot-mcp mcp     [--profile <名前>] [--bot-token-env <名前>]
+slack-bot-mcp watch   [--profile <名前>] [--bot-token-env <名前>] [--app-token-env <名前>]
+                      --format los|jsonl [--means <名前>] [--state-dir <パス>]
+slack-bot-mcp profile add <名前> | list | remove <名前>
+slack-bot-mcp doctor  [--profile <名前>] [--bot-token-env <名前>] [--app-token-env <名前>] [--socket]
+slack-bot-mcp --version
+```
+
+- `--version` は版を出して終わる。組織の CONVENTIONS が CLI に求め、`make verify-release` と `brew test` が使う（RFP のコマンドの外だが、組織の決まり）。`doctor` も最初の行に版を出す。
+- `--means` は los の形の刺激の種類の頭（既定 `slack`。§6.1）。los の手段の名前の規則 `^[a-z0-9][a-z0-9_-]{0,63}$` に合わせる（los の `internal/data/ids.go`）。合わなければ起動を断る。
+- 引数の読み取りは標準ライブラリの `flag`。最初の非フラグの後のフラグも読み直す（ナレッジ「Go の `flag` は最初の非フラグで止まる」）。
+- 与えられた文字列のフラグに空の値があれば、どのフラグでも断る（コマンドの入口で一度に当てる。ナレッジ「名指された設定ファイルが無いのは誤り」）。
+- 知らないフラグの名前に空白があれば、「フラグと値は別の要素に」と言う（ナレッジ「登録の `args` はシェルを通らない」）。
+
+### 1.2 設定ファイル
+
+```toml
+default_profile = "news"          # 省略できる
+
+[profiles.news]
+bot_token = "xoxb-…"
+app_token = "xapp-…"              # watch に使うときだけ
+```
+
+- 探す順：`$XDG_CONFIG_HOME/slack-bot-mcp/config.toml`（`XDG_CONFIG_HOME` があるとき）→ `~/.config/slack-bot-mcp/config.toml` → `~/Library/Application Support/slack-bot-mcp/config.toml`。最初に在ったものだけを読む。
+- 読む前に `Lstat` し、ふつうのファイルでなければ断る。権限に `0077` のどれかがあれば断り、`chmod 600` を勧める。
+- `nlink-jp/toml` で厳格に読む（知らないキーは名指して誤り）。プロファイルの名前は `[A-Za-z0-9_-]{1,64}`。
+- 1 MiB を超えるファイルは断る。
+
+### 1.3 トークンの決め方
+
+トークンごとに（ボット・接続用）、次の順で決める。
+
+1. `--bot-token-env`（`--app-token-env`）で名指された環境変数。名指されたのに無い・空なら、名前を出して誤り。
+2. 名指しが無ければ、`--profile`（無ければ `default_profile`）のプロファイル。名指したプロファイルが無ければ誤り。設定ファイルが無く、名指しも無ければ「トークンが無い」。
+
+決まった名前の環境変数（`SLACK_BOT_TOKEN` など）は、名指されない限り読まない。同じ名前を別のボットの道具（組織の slack-router など）が使っていると、明示した `--profile` が黙って別のボットのトークンに置き換わるからである（独立の検証の所見 5）。
+
+- 形の確かめ：ボットは `xoxb-`、接続用は `xapp-` で始まり、表示できる ASCII で 8〜512 文字。違えば、どこから読んだかだけを言い、値は出さない。
+- `mcp` はボットのトークンだけ、`watch` は両方を要る。`watch` で片方が無ければ起動しない。
+
+### 1.4 profile
+
+- `add <名前>`：ボットのトークンと接続用のトークンを、画面に出さずに読む（端末の echo を止める。darwin と linux はそれぞれ `syscall` の ioctl。端末でなければ標準入力から 1 行）。接続用は空で飛ばせる。形を確かめてから書く。既にある名前は、上書きしてよいかを尋ねる（端末でなければ断る）。
+- `list`：名前と、どちらのトークンがあるか、既定かどうかだけを出す。
+- `remove <名前>`。
+- 書き込み：`~/.config/slack-bot-mcp/` を 0700 で作り、同じディレクトリの一時ファイルに 0600 で書いて、`fsync` してから名前を変える。モードは明示する（ナレッジ「rename による安全な置換はモードを落とす」）。読むときに別の場所の設定を使っていたら、書くと読む場所が変わることを伝えて断る。
+
+### 1.5 doctor
+
+順に確かめ、それぞれ「良い／悪い と、次にすること」を出す。トークンの値は出さない。最初の行に版を出す。
+
+1. 読んだ設定ファイルのパス（無ければ探したパスの一覧）と権限。トークンをどこから読んだか。
+2. `auth.test`（ボット）：ワークスペース、ボットの利用者 ID、ボットの ID。
+3. トークンの権限：同梱のマニフェストの権限との差。足りない権限と、それで見えなくなる道具。
+4. 見せる道具の一覧（`tools` と同じ判定）。
+5. `--socket` のときだけ（RFP §2 の「トークンの確認」の、接続用のトークンの分）：接続用のトークンで `apps.connections.open` を呼び、つないで挨拶を待ち、`num_connections` を出して閉じる。2 以上なら「ほかに見張りが動いています」と出す。知らせが届いても受け取りの返事はしない（Slack が別の接続へ送り直す）。既定で行わないのは、つないでいる間、知らせがこちらに分かれうるからである。
+6. 読み直しの限界（アーキテクチャ §5.4）を 1 行で出す。
+
+## 2. slackapi
+
+### 2.1 呼び方
+
+- `POST https://slack.com/api/<メソッド>`。`Authorization: Bearer <トークン>`。引数は `application/x-www-form-urlencoded`。Block Kit を送る `chat.postMessage`・`chat.update` だけ `application/json; charset=utf-8`。
+- 土台の URL は差し替えられる（試験のため）。`https` 以外は、試験の組み立てでしか受けない。
+- 1 回の要求の期限は 30 秒。応答の本体は 8 MiB まで読み、超えたら `bad_response`。
+- メソッドは閉じた一覧（§2.4）から選ぶ。一覧に無いメソッドを呼ぶ道は無い。
+
+### 2.2 回数制限
+
+- 429 のとき、`Retry-After`（秒、整数）だけ待って送り直す。1 回の呼び出しで 3 回まで、待ちの合計は 60 秒まで。超えたら `rate_limited`（`retry_after` を添える）。`Retry-After` が無いか読めなければ 30 秒とみなす。
+- 待ちは呼び出しの ctx で切れる。待っている間の状態は、その呼び出しの中だけに置く。
+- 見張りの読み直しは、自分で 1 分に 40 回までに抑える（Tier 3 は毎分 50 回以上。§4.5）。
+
+### 2.3 応答と誤り
+
+- `ok: true`：本体を返す。見出し `X-Oauth-Scopes` を、カンマで分けて空白を除いた集合として返す。
+- `ok: false`：`error` を次の種類に分ける。
+
+| Slack の `error` | 種類 |
+|---|---|
+| `invalid_auth`・`not_authed`・`account_inactive`・`token_revoked`・`token_expired` | `auth` |
+| `missing_scope`（`needed` を添える） | `missing_scope` |
+| `channel_not_found`・`not_in_channel` | `not_in_channel`（「ボットがそのチャンネルにいないか、チャンネルが無い」。実測 M1 で区別できない） |
+| `ratelimited` | `rate_limited` |
+| `invalid_action_token` | `invalid_action_token` |
+| `not_allowed_token_type` | `auth`（トークンの種類の取り違え） |
+| そのほか | `slack_error`（Slack の名前をそのまま `details.slack_error` に） |
+
+- 本体が JSON でない、`ok` が無い：`bad_response`。つながらない・期限切れ：`unreachable`。
+- 誤りの文に URL を入れるときは、問い合わせの部分（`?` から後）を外す。Go の `url.Error` は URL 全文を引用し、`apps.connections.open` の URL には接続の券（`ticket`）が入るからである（ナレッジ「Go の `url.Error` は URL 全文を引用する」）。
+
+### 2.4 メソッドの一覧
+
+| メソッド | 使う部品 | 書く |
+|---|---|---|
+| `auth.test` | 全部 | |
+| `chat.postMessage`・`chat.update`・`chat.delete` | tools | 書く |
+| `reactions.add` | tools | 書く |
+| `conversations.history`・`conversations.replies` | tools・catchup | |
+| `reactions.get` | catchup | |
+| `users.conversations` | tools・catchup | |
+| `users.info` | tools | |
+| `assistant.search.context` | tools | |
+| `files.getUploadURLExternal`・`files.completeUploadExternal`（と、返された URL への本体の送信） | tools | 書く |
+| `apps.connections.open`（接続用のトークン） | socketmode・doctor | |
+
+`watch` に渡す呼び出し口は、「書く」の印の無いメソッドだけを受ける型にする（`slackapi.Reader`）。書くメソッドは別の型（`slackapi.Writer`）にあり、`watch` のパッケージはそれを読み込まない。これを試験で確かめる（§8.1）。
+
+## 3. tools（MCP の道具）
+
+### 3.1 起動
+
+1. トークンを決める（§1.3）。
+2. `auth.test` を呼ぶ。失敗したら、標準エラーに理由と「`slack-bot-mcp doctor` を」と書いて終わる（MCP の握手の前に終わる）。
+3. 権限の集合から、登録する道具を決める（§3.2）。
+4. `mcptool.New` → 道具ごとに `mcptool.Add` → `serve.Run`。
+
+### 3.2 道具と要る権限
+
+| 道具 | 登録の条件（権限） |
+|---|---|
+| `post_message`・`update_message`・`delete_message` | `chat:write` |
+| `add_reaction` | `reactions:write` |
+| `read_channel`・`read_thread` | `channels:history`・`groups:history`・`im:history` のどれか |
+| `search_joined` | 上のどれか、かつ `channels:read`・`groups:read`・`im:read` のどれか |
+| `search_slack` | `search:read.public` |
+| `list_channels` | `channels:read`・`groups:read`・`im:read` のどれか |
+| `get_user` | `users:read` |
+| `upload_file` | `files:write` |
+| `get_usage` | いつも |
+
+チャンネルの種類ごとの権限が欠けていれば、その種類の呼び出しは Slack が `missing_scope` で断り、そのまま返す。
+
+### 3.3 応答の大きさ（3 段）
+
+1. **1 件の本文：** 投稿の `text` は 4,000 文字まで。超えたら `text_truncated: true` と `text_length` を付ける。続きは `read_thread` の `message_ts`・`text_offset` で読める（§3.4）。
+2. **他人が書いたそのほかの文字列：** 名前・題・ファイル名など、1 段目の外の文字列は、組み立てた後に一律 300 文字までに縮め、縮めた欄の名前を `truncated_fields` に並べる。
+3. **天井：** 直列化した結果が 256 KiB を超えたら、投稿の一覧を末尾から削って収め、`omitted` に削った数を書き、`next_cursor` は返さない（削った分の続きの位置を正しく言えないため）。代わりに「`limit` を下げて同じ範囲を読み直す」と書く。削っても収まらなければ `response_too_large`。
+
+### 3.4 道具の詳細
+
+すべての道具の入力は `additionalProperties: false`。
+
+**カーソル：** Slack のカーソルをそのまま渡さない。`base64url(JSON{"t": 道具, "q": 問い合わせ（チャンネル・thread_ts など）, "c": Slack のカーソル})` にして返し、受けたら道具と問い合わせが一致することを確かめる。違えば `invalid_arguments`（「このカーソルは別の問い合わせのもの」）。Slack が空のカーソルを返したら、`next_cursor` を返さない（ナレッジ「カーソルを問い合わせに結び付ける」）。
+
+チャンネルは `^[CGD][A-Z0-9]{2,20}$`、`ts` は `^\d{10}\.\d{6}$`、利用者は `^[UW][A-Z0-9]{2,20}$` で確かめ、違えば `invalid_arguments`。
+
+- **`post_message`** `{channel, text, blocks?, thread_ts?}`
+  - `text` は 1〜40,000 文字（Slack は超えた分を黙って切るので、こちらで断る）。`blocks` は JSON の配列で 50 個まで、中身は Slack に任せる。`blocks` があるときの `text` は、通知と読み上げに使われる代わりの文である（説明に書く）。
+  - 結果 `{"channel", "ts"}`。los は `result_id = "ts"`。
+  - DM のチャンネル（`D…`）にも書ける。ただし、ボットが入っている DM（人が始めた DM）だけで、新しく DM を始めることはできない（`im:write` を求めない）。
+- **`update_message`** `{channel, ts, text, blocks?}` → `{"channel", "ts"}`。他人の投稿は Slack が断る（`cant_update_message` → `slack_error`）。
+- **`delete_message`** `{channel, ts}` → `{"deleted": true}`。
+- **`add_reaction`** `{channel, ts, name}`
+  - `name` は前後の `:` を外し、`^[a-z0-9_+'\-]{1,100}(::skin-tone-[2-6])?$` で確かめる。
+  - `already_reacted` は誤りにせず `{"added": false, "already": true}`。
+- **`read_channel`** `{channel, limit?, cursor?, oldest?, latest?}`
+  - `limit` は 1〜100、既定 20。`oldest`・`latest` は `ts` の形。
+  - 結果：`messages`（新しい順）の各要素は `ts`・`user` か `bot_id`・`text`・`thread_ts`・`reply_count`・`reactions`（`name` と `count`）・`files`（`name` だけ）。`next_cursor`。
+- **`read_thread`** `{channel, thread_ts, limit?, cursor?, message_ts?, text_offset?}`
+  - 既定：スレッドの親と返事（古い順）。形は `read_channel` と同じ。
+  - `message_ts` を渡すと、その 1 件の `text` を `text_offset`（既定 0）から 16,000 文字返し、続きがあれば `next_offset` を付ける。チャンネルの投稿も、`thread_ts` に同じ `ts` を渡せば読める。
+- **`search_joined`** `{query, channels?, days?, limit?}`
+  - `query` は 1〜200 文字。大文字小文字を区別しない部分一致（Unicode の小文字にそろえて比べる）。
+  - `channels` は 20 個まで。省けば、ボットが入っているチャンネルと DM すべて（`users.conversations`）。
+  - `days` は 1〜30、既定 7。`limit` は 1〜100、既定 20。
+  - 1 回の呼び出しで、Slack の呼び出しは 40 回まで、読む投稿は 5,000 件まで。どちらかに当たったら止め、`incomplete: {"reason": "call_cap"|"message_cap"|"rate_limited", "channels_unread": [...]}` を付ける。
+  - スレッドの中の返事は読まない（`conversations.history` が返さない）。説明に書く。
+  - 結果：一致した投稿（新しい順、`channel` を足した `read_channel` の形）、`scanned`（チャンネル数と投稿数）。
+- **`search_slack`** `{action_token, query, limit?, cursor?}`
+  - `action_token` は 1〜256 文字の `[A-Za-z0-9.]`。`query` は 1〜500 文字。
+  - `limit`（文書では 1〜20）・`cursor` は、効くことを段 3 の初めに実測してから宣言する（開発計画）。効かなければ宣言しない。`channel_types` は受けない（実測 M3）。
+  - 応答に `page_limit_reached: true` があれば、`next_cursor` を返さず、「これ以上のページは Slack が返さない」と結果に書く（文書）。
+  - `invalid_action_token` は `action_token_expired` として返し、「`action_token` は受け取ってから 20〜30 分ほどで使えなくなる。新しい話しかけが要る」と書く。
+  - 結果：投稿の一覧（`channel`・`ts`・`user`・`text`（1 段目の上限）・`permalink`）。
+- **`list_channels`** `{limit?, cursor?}` → `users.conversations`（権限のある種類だけ）。各要素は `id`・`name`・`is_private`・`is_im`・`user`（DM の相手）。`limit` は 1〜200、既定 100。
+- **`get_user`** `{user}` → `id`・`name`・`real_name`・`display_name`・`is_bot`・`tz`。
+- **`upload_file`** `{work_dir, path, channel, thread_ts?, title?, initial_comment?}`
+  - `work_dir` は `mcptool/workdir` の `Resolve` で決め、`path` はその中の相対パス。リゾルバは `workdir.New` に、守る場所として設定ファイルを探す 3 つのディレクトリ（§1.2）と、jsonl の形の既定の状態のディレクトリを `pathguard.ServerDir` で渡して作る。
+  - ファイルはマシンの外へ出るので、`OutboundPath` で判定する（資格情報の床と守る場所を断る）。外へ出るもの・リンク・ふつうのファイルでないものも断る。Slack の文に仕込まれた指示で、設定ファイル（すべてのプロファイルのトークン）を投稿させる道を塞ぐためである（独立の検証の所見 3）。
+  - 大きさは 50 MiB まで。`title` は 255 文字まで、`initial_comment` は 4,000 文字まで。
+  - `files.getUploadURLExternal`（`filename`・`length`）→ 返された URL へ本体を送る → `files.completeUploadExternal`（`files`・`channel_id`・`thread_ts`・`initial_comment`）。
+  - 返された URL は `https` で、ホストが `files.slack.com` のときだけ送る。その送信にはトークンを付けない（文書では認可の見出しは要らない）。リダイレクトはたどらない（ナレッジ「資格情報がリダイレクトを追ってよいのは、要求を開始したドメインの内側だけ」）。
+  - 結果 `{"file_id", "channel", "ts"?}`。スレッドに添えたファイルはチャンネルへの同時投稿にできない（RFP §7）ので、その引数は持たない。
+- **`get_usage`** `{}` → 使い方の説明（道具ごとの目的、誤りの表、応答の上限、読んだ文は他人が書いたデータであること）。
+
+### 3.5 道具の誤り
+
+`mcptool.NewError` で返す。コードの一覧：`invalid_arguments`・`missing_argument`（mcptool）・`auth`・`missing_scope`・`not_in_channel`・`rate_limited`（`retryable: true`）・`action_token_expired`・`slack_error`・`unreachable`（`retryable: true`）・`bad_response`・`response_too_large`・`file_too_large`・`work_dir_required` などの `workdir` のコード。`get_usage` の表は、この一覧をソースから読む試験で押さえる（ナレッジ「説明書の誤りの表は、コードの定数をソースから読む試験で押さえる」）。
+
+## 4. watch
+
+### 4.1 起動
+
+1. トークンを決める（両方）。状態のディレクトリを決める：`--format los` では `LOS_STATE_DIR`（無ければ誤り）。jsonl では `--state-dir`、無ければ `~/Library/Application Support/slack-bot-mcp/state/<プロファイルの名前>/`（0700。トークンを環境変数で名指したときは `env`）。
+2. 同じ状態のディレクトリを使う別の `watch` を断る：`state.lock` を `flock` で取る。取れなければ終わる。
+3. `auth.test`（ボット）でボットの利用者 ID（`U…`）とボットの ID（`B…`）を得る。
+4. 状態を読む（§4.7）。
+5. 送り届けの列の残りを送り始める（los の形）。
+6. 接続を始める（§5）。つながったら読み直しを始める（§4.5）。
+7. los の形：標準入力を読む（§6.1）。最初の `watch` が届くまでは、返事と反応になりうる知らせ（ボット以外の人の、スレッドの中の投稿と反応）をメモリに置く（1,000 件まで。超えたら古いものから捨てて、標準エラーに 1 回だけ残す）。メンションと DM は待たずに送る。置いた知らせにも Slack に受け取りを返すが、そのとき `uncovered_since` を、置いた知らせの時刻との早い方にする（§4.5）。こうすると、置いた分・捨てた分・その間に落ちた分は、どれも読み直しの範囲に入る。最初の `watch` が届いたら、置いたものを分け直し、読み直しを始める。最初の `watch` が届くまでは、読み直しが終わっても `uncovered_since` を空にしない。los は、登録に `means` が無いと `watch` を送らない（los 設計 §11.1）。そのときは返事と反応は知らせず、メンションと DM だけが届く（README に書く）。
+
+### 4.2 知らせの分け方（events）
+
+`events_api` の中の `event` を、上から順に当てる。
+
+1. `event_id` を、直近 10,000 件の集合と比べ、在れば捨てる（受け取りの返事はする）。
+2. `message`：
+   - `user` がボットの利用者 ID、または `bot_id` がボットの ID なら、ボット自身の投稿：jsonl の形では見張る投稿の記録に足し（§4.4）、知らせない。この判定を `subtype` より先に行う（ボット自身の投稿に `subtype` は付いていなかった。実測 M2a の記録の生のフレームで確かめた）。
+   - `subtype` が在れば捨てる（`message_changed`・`message_deleted`・`channel_join`・`bot_message` など。ただし `file_share` と `thread_broadcast` は人の投稿として続ける）。
+   - `thread_ts` があり、`(channel, thread_ts)` が見張る投稿なら → **返事**。
+   - `channel_type` が `im` なら → **DM**。
+   - 本文に `<@ボットの利用者 ID>` があれば → **メンション**。
+   - それ以外は捨てる。
+3. `app_mention`：→ **メンション**。
+4. `reaction_added`：`item.type` が `message`、`(item.channel, item.ts)` が見張る投稿、`user` がボットでないなら → **反応**。そうでなければ捨てる。
+5. そのほかの種類は捨てる。
+
+メンションは `message` と `app_mention` の 2 つで届く（実測 M2a）。`(channel, ts)` で直近 10,000 件を覚え、先に届いた方を知らせ、2 つ目は捨てる。`action_token` はどちらにも付いていた（実測 M3）ので、先の方の値を使う。
+
+見張る投稿の返事に `<@ボット>` が含まれていても、**返事**として 1 つだけ知らせる。
+
+### 4.3 知らせの中身
+
+| 知らせ | 中身 |
+|---|---|
+| 返事 | `channel`・`ts`・`thread_ts`・`user`・`text` |
+| 反応 | `channel`・`item_ts`・`user`・`reaction`（Slack の名前） |
+| メンション | `channel`・`ts`・`thread_ts`（スレッドの中なら）・`user`・`text`・`action_token`（在れば） |
+| DM | 同上 |
+
+`text` は Slack の `text` をそのまま使う（Block Kit の中身は使わない）。重複の鍵：返事・メンション・DM は `msg:<channel>:<ts>`、反応は `reaction:<channel>:<item_ts>:<user>:<reaction>`。生の知らせと読み直しで、同じ出来事は同じ鍵になる。
+
+### 4.4 見張る投稿
+
+- los の形：los の `watch` の `outputs` の `target`（チャンネル）と `external_id`（`ts`）の組。`watch` が届くたびに一覧を置き換える。`target` か `external_id` が形に合わなければ、その要素を捨てて標準エラーに残す。一覧は 2,000 件まで（超えたら `ts` の新しい方から 2,000 件を使い、残りの数を標準エラーに残す）。2,000 件は、読み直しの時間から決めた（§4.5 の上限）。
+- jsonl の形：ボット自身の投稿（§4.2 の 2 と、§4.5 の 2 で見つけたもの）を `(channel, ts, 見た時刻)` で記録し、7 日を過ぎたものと、2,000 件を超えた古いものを外す。
+- 一覧は `watched.json` に残す（§4.7）。`watch` が届いたら、残した一覧と比べ、新しく入った投稿だけを 1 回読み直す（§4.5 の 3）。起き直したときは残した一覧と比べるので、全部を読み直しはしない。`watched.json` が無い（初めて動く）ときは、全部が新しい。
+
+### 4.5 読み直し（catchup）
+
+**生きていた証拠と、拾えていない範囲：**
+
+- 最後に生きていた時刻は、接続から**フレームを受け取った**とき（知らせ・pong・挨拶のどれでも）の壁の時計の時刻である。タイマーでは進めない。スリープから覚めた直後は、プロセスはまだ接続が生きていると思っているが、死んだ接続からフレームは届かないので、時刻はスリープの前のまま残る（独立の検証の所見 1）。
+- 拾えていない範囲の始まり（`uncovered_since`）を、最後に生きていた時刻とは別に残す（§4.7 の `coverage.json`）。
+  - 接続が死んだと分かったとき、またはプロセスが起きたとき：`uncovered_since` が空なら、最後に生きていた時刻を入れる。空でなければ（前の読み直しが終わっていない）、そのまま。
+  - 送り届けの列が一杯で、知らせに受け取りを返さなかったとき（§6.1）：`uncovered_since` を、その知らせの時刻との早い方にする。
+  - 読み直しが最後まで終わり、その間ずっと接続が生きていて、その間に受け取りを返さなかった知らせが無く、（los の形では）最初の `watch` が届いていたときだけ、`uncovered_since` を空にする。`disconnect` による切り替えは、新しい接続が生きてから古いものを閉じるので、途切れとは数えない。
+  - こちらから Close を送った後に古い接続に届いた知らせには、受け取りを返せない（RFC 6455 §5.5.1）。それらは受け取りを返さなかった知らせとして数え、`uncovered_since` をその時刻との早い方にする（Slack は別の接続へ送り直す）。
+- 読み直しの範囲は `[uncovered_since − 120 秒, 今]`。ただし 7 日より前は読まない。`uncovered_since` が 7 日より前なら、読めなかったことを伝える（los の形は標準エラー、jsonl の形は `gap` の行）。
+- `uncovered_since` が無く、最後に生きていた時刻も無い（初めて動く）ときは、見張る投稿の読み直し（下の 1）だけを、投稿ごとに `oldest` をその投稿の `ts` にして行う。
+
+**手順：**
+
+1. 見張る投稿ごと（`ts` の新しい順）：`conversations.replies(channel, ts, oldest=始まり)` を最後のページまで読み、ボット自身でない返事を知らせる。`reactions.get(channel, timestamp=ts, full=true)` を読み、`(名前, 人)` の組のうち、ボットでなく、既に知らせた組の集合に無いものを知らせて集合に足す。jsonl の形では、読んだスレッドの中のボット自身の投稿も見張る投稿の記録に足す。
+2. メンションと DM：`users.conversations`（権限のある種類）で、ボットが入っているチャンネルと DM を得る。それぞれ `conversations.history(oldest=始まり)` を最後のページまで読み、DM の投稿はボット自身でなければ DM として、チャンネルの投稿は `<@ボット>` を含めばメンションとして知らせる。親の投稿の `latest_reply` が始まりより後なら、`conversations.replies` でそのスレッドを読み、`<@ボット>` を含む返事をメンションとして知らせる（見張る投稿のスレッドは 1 で読んだので飛ばす）。jsonl の形では、ここで見つけたボット自身の投稿も見張る投稿の記録に足し、それについて 1 を行う（見張りが止まっている間に MCP サーバが出した投稿への返事と反応を拾うため。独立の検証の所見 10）。
+3. 1 件の読み直し（見張る投稿が増えたとき）：その投稿について 1 だけを、`oldest` を投稿の `ts` にして行う。
+
+**上限と時間：** 読み直しの Slack の呼び出しは、1 分に 40 回までに自分で抑える（Tier 3 は毎分 50 回以上）。1 回の読み直しに件数の上限は置かず、範囲を読み終えるまで続ける（上限で止めると、止めた先が次の読み直しにも入らないか、同じ所で止まり続けるため）。ページも最後まで読む（`conversations.history` は新しい順に返すので、ページで切ると範囲の古い側が抜ける）。かかる時間は、見張る投稿が N 件・チャンネルと DM が M 個なら、1 ページで足りるとき `(2N + M) ÷ 40` 分で、ページが増えればその分だけ延びる。N = 2,000 で 100 分ほど、ふつうの数十件なら数分。読み直しは生の知らせと並んで動き、同じ `events` の重複のまとめを通る。
+
+**起こし直し：** 読み直しは、接続がつながったとき、最初の `watch` が届いたとき、見張る投稿が増えたとき（1 件の読み直し）に始める。加えて、接続が生きたままでも、読み直しが失敗で止まったとき（`rate_limited`・`unreachable`・`bad_response`）と、`uncovered_since` が空でないのに読み直しが動いていないときは、1 分から倍にして 10 分までの間隔で起こし直す。次の接続を待たない（切り替えは数時間ごとなので、その間ずっと範囲が読まれないままになるため）。
+
+**読み直しの知らせと送り届けの列：** 読み直しで見つけた知らせは、列に空きができるまで待ってから列に足す（Slack の受け取りとは関係しないので、待っても失われない）。反応の組は、列に足した後に、知らせた組の集合に足す。
+
+**知らせた反応の集合：** 投稿ごとに 1,000 組まで。見張る一覧から外れた投稿の集合は捨てる。
+
+### 4.6 書かないこと
+
+`watch` のパッケージが使う呼び出し口は `slackapi.Reader` だけである（§2.4）。
+
+### 4.7 状態のファイル
+
+状態のディレクトリに置くもの（どれも 0600。書くときは一時ファイルに書いて `fsync` して名前を変える）：
+
+| ファイル | 中身 | 上限 |
+|---|---|---|
+| `alive.json` | 最後にフレームを受け取った時刻（壁の時計、RFC 3339）。フレームを受け取ったときに書く（30 秒に 1 回まで） | 小 |
+| `coverage.json` | 拾えていない範囲の始まり `uncovered_since`（空なら、拾えている）。§4.5 | 小 |
+| `watched.json` | 最後に受けた見張る一覧（los の形）。§4.4 | 2,000 件 |
+| `queue.jsonl` | los の形の送り届けの列（§6.1）。1 行に 1 件 | 10,000 件・256 MiB |
+| `reactions.json` | 投稿ごとの、知らせた反応の組 | 投稿 2,000・組 1,000 |
+| `own_posts.json` | jsonl の形のボット自身の投稿 | 2,000 件・7 日 |
+| `state.lock` | 二重起動を防ぐ | |
+
+列の 1 件の大きさは、最も大きいとき約 240 KiB である（`text` 16 KiB と、本文の全体 160 KB 以下の base64。§6.1）。256 MiB は、その大きさの知らせを 1,000 件以上置ける。ふつうの知らせは 1 KiB ほどなので、件数の上限が先に効く（ナレッジ「記録ファイルの上限は、中身が持てる量から決め、書く形のまま測る」）。
+
+読めないファイル・形の違うファイルは、名前に `.broken-<時刻>` を足して脇に置き、標準エラーに残して空から始める（脇に置いたものは 3 つまで残す）。足りない分は読み直しで拾う。
+
+## 5. socketmode と wsclient
+
+### 5.1 つなぐ
+
+1. `apps.connections.open`（接続用のトークン）で `wss://…` の URL を得る。URL は `wss` で、ホストが `slack.com` か `*.slack.com` でなければ断る（試験の組み立てを除く）。
+2. TCP（期限 15 秒）→ TLS（`crypto/tls`、サーバ名を確かめる、TLS 1.2 以上）→ 握手：`GET <パス>?<問い合わせ>`、`Host`、`Upgrade: websocket`、`Connection: Upgrade`、`Sec-WebSocket-Key`（16 バイトの乱数の base64）、`Sec-WebSocket-Version: 13`。応答は `101` で、`Upgrade`・`Connection` を確かめ、`Sec-WebSocket-Accept` が `base64(SHA-1(鍵 + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))` と一致することを確かめる。拡張・副プロトコルは申し出ず、応答に在れば断る。
+3. 挨拶 `hello` を 15 秒待つ。`num_connections` が、このプロセスが開いている接続の数（切り替えの間は 2）より多ければ、ほかの見張りが動いていると伝える（los の形は標準エラー、jsonl の形は `warning` の行）。
+
+### 5.2 フレーム（RFC 6455 §5）
+
+- 読む：FIN・op コード・マスクの印（サーバからはマスク無しでなければ断る）・長さ（7 ビット・16 ビット・64 ビット。64 ビットの最上位が 1 なら断る）。予約ビットが立っていれば断る。
+- op：文字（1）・続き（0）・閉じる（8）・ping（9）・pong（10）。バイナリ（2）は断る。制御フレームは 125 バイトまでで、断片にならない。
+- 断片：文字の最初のフレームから続きのフレームでつなぐ。1 つのメッセージは 1 MiB まで（超えたら閉じる手順 1009 で閉じ、つなぎ直す）。つないだ後に UTF-8 を確かめる（違えば 1007）。
+- 書く：書き手のゴルーチン 1 本が、上限 64 件の列から書く。すべてマスクする（鍵は送るたびに `crypto/rand` の 4 バイト）。書き込みの期限は 10 秒。列が一杯なら、その接続を死んだとみなしてつなぎ直す（受け取りの返事を捨てると Slack が送り直すので、捨てるより閉じる）。
+- ping を受けたら、同じ中身の pong を返す。
+- 閉じる手順（RFC 6455 §5.5.1・§7.1）：
+  - サーバから Close を受けたら、まだ送っていなければ同じ状態コードの Close を返し、TCP を閉じる。その接続は終わりとして、つなぎ直す（§5.5）。
+  - こちらから閉じるとき（標準入力が閉じた・信号・切り替えで古い接続を閉じる）は、Close（1000）を送り、サーバの Close を 5 秒まで待ってから TCP を閉じる。待つ間に届いた知らせも処理する。
+  - Close の中身が 1 バイトだけ、状態コードが規格で使えない値、理由が UTF-8 でないときは、1002 で閉じる。
+
+### 5.3 生きているかの確かめ
+
+- 30 秒ごとに ping を送る。15 秒以内に pong も、ほかのフレームも届かなければ死んだとみなす。何も届かないまま 60 秒たっても死んだとみなす。
+- 死んだら TCP を閉じてつなぎ直す。スリープから覚めたときは、タイマーは止まっていた分だけ遅れて動き、最初の ping で死んだと分かる（アーキテクチャ §5.3）。
+
+### 5.4 Socket Mode の約束
+
+- `events_api`：中身を `events` に渡し、`sink` が受け取ったら `{"envelope_id": "<id>"}` を返す。
+- `disconnect`：`reason` が `refresh_requested`・`warning`・`too_many_websockets` 以外を含めて、新しい接続を開いてから古いものを閉じる（古い接続にその間に届いた知らせも処理する）。`link_disabled` は、Socket Mode が無効にされたので、つなぎ直さずに `health`（`auth`）を出し、10 分ごとに確かめる。
+- `slash_commands`・`interactive`：受け取りの返事だけをして捨てる（マニフェストで受けていないので、本来は来ない）。
+- 知らないもの：捨てて記録する。
+
+### 5.5 つなぎ直し
+
+- 間隔は 1 秒から倍にして 5 分まで、±20% のゆらぎ。1 分以上つながっていたら間隔を戻す。
+- `apps.connections.open` の誤り：`auth` なら `health`（`auth`）、429 なら `Retry-After` を守り `health`（`rate_limited`）、つながらなければ `health`（`unreachable`）。
+- つながったら、読み直しを始める（§4.5）。
+
+## 6. sink
+
+### 6.1 los の形
+
+**送る（標準出力、1 行に 1 つ）：**
+
+```json
+{"type":"stimulus","seq":42,"kind":"slack.reply","dedup_key":"msg:C…:1797…","occurred_at":"2026-12-20T05:27:05Z",
+ "fields":{"author":"U…","in_reply_to":"1797742515.905879","external_id":"1797744425.241149"},"text":"…"}
+```
+
+| 種類 | `fields` | `text` |
+|---|---|---|
+| `<手段>.reply` | `author`・`in_reply_to`（親の `ts`）・`external_id`（返事の `ts`） | 本文 |
+| `<手段>.reaction` | `author`・`in_reply_to`（投稿の `ts`）・`name`（言い換えた名前） | 無し |
+| `<手段>.mention`・`<手段>.dm` | `author`・`channel`・`external_id`・`thread_ts`（在れば）・`action_token`（在れば） | 本文 |
+
+- `<手段>` は `--means`（既定 `slack`）。los は、種類の頭が登録の `means` と一致する返事と反応だけを返り道として受ける（los 設計 §11.1）ので、監督者が手段に付けた名前を `--means` で渡す。1 人の労働者が 2 つの Slack の手段を持つときも、これで分けられる。
+- `occurred_at`：返事・メンション・DM は `ts` から（UTC）。反応は、生の知らせなら `event_ts` から、読み直しなら省く。
+- `text` が 16 KiB を超えたら、16 KiB に切り（UTF-8 の境で）、全文を `original`（base64）に入れる。Slack の本文は 40,000 文字まで（RFP §7）、UTF-8 で 160 KB 以下なので、全文がいつも入る（los の上限 1 MiB の内側）。
+- 反応の名前の言い換え：`+1` → `thumbsup`（`::skin-tone-N` は残す）。そのあと、`[A-Za-z0-9._:-]` に無いバイトを `.` と 16 進 2 桁に置き換える。128 文字を超えたら送らず、標準エラーに残す。
+- `seq` は 1 から増やし、状態に残す。
+
+**送り届けの列：** 知らせは `queue.jsonl` に足してから、Slack に受け取りを返す。列の先頭から 1 件ずつ送り、`ack`・`reject` を待つ。`ack` か `reject`（理由を標準エラーに残す）を受けたら列から消す。起き直したら列の先頭から送る（同じ `seq` で）。列が 10,000 件か 256 MiB に達したら、新しい知らせを列に足さず、Slack に受け取りも返さない。Slack が送り直す。それも尽きた分を次の読み直しで拾えるよう、`uncovered_since` をその知らせの時刻まで戻す（§4.5）。
+
+**受ける（標準入力）：** 1 行 8 MiB まで。超えた行は改行まで読み捨て、標準エラーに残して読み続ける（終えると、los が起こし直すたびに同じ行が来て繰り返すため。ナレッジ「上限つきの行の読み取り」の、読み続ける側）。`watch` の一覧の 1 件は 100 バイトほどなので、8 MiB は 8 万件ほどにあたり、§4.4 の 2,000 件に十分届く。厳格に読み、知らない `type` や形の違う行は標準エラーに残して捨てる。`ack`・`reject` の `seq` が列の先頭と違えば捨てる。標準入力が閉じたら、接続を閉じる手順（1000）で閉じ、状態を書いて終わる。
+
+**health：** 状態が変わったときだけ送る。`{"type":"health","ok":false,"reason":"auth|unreachable|rate_limited|bad_response"}`、直ったら `{"type":"health","ok":true}`。
+
+### 6.2 jsonl の形
+
+1 行に 1 つ。`type` は `reply`・`reaction`・`mention`・`dm`・`warning`・`gap`。
+
+```json
+{"type":"reply","channel":"C…","ts":"…","thread_ts":"…","user":"U…","text":"…","dedup_key":"msg:C…:…","occurred_at":"…"}
+{"type":"reaction","channel":"C…","item_ts":"…","user":"U…","reaction":"+1","dedup_key":"reaction:…"}
+{"type":"gap","from":"<時刻>","to":"<時刻>","reason":"older_than_7_days"}
+{"type":"warning","reason":"multiple_connections","num_connections":2}
+```
+
+書いたら届けたとみなす。標準入力は読まない。SIGINT・SIGTERM で閉じる手順を送り、状態を書いて終わる。
+
+## 7. 悪意のある入力
+
+| 入ってくるもの | 扱い |
+|---|---|
+| Slack の投稿・名前・ファイル名 | データとしてだけ渡す。道具の説明と `get_usage` に書く。大きさは §3.3・§6.1 で切る |
+| WebSocket のフレーム | 長さ・op・予約ビット・マスク・UTF-8・メッセージの上限を確かめる（§5.2） |
+| Socket Mode の JSON | 1 MiB までを厳格でなく読む（Slack は項目を足すので、知らない項目は無視する）。要る項目の型が違えば、その知らせを捨てて記録する |
+| `apps.connections.open` の URL | `wss` と Slack のホストだけ |
+| los の標準入力 | §6.1 |
+| モデルが渡す道具の引数 | §3.4 の形で確かめ、`upload_file` のパスは `pathguard` |
+| 設定ファイル | §1.2 |
+
+## 8. 試験
+
+### 8.1 試験と答えを決めるもの
+
+| 部品 | 試験 | 答えを決めるもの |
+|---|---|---|
+| config | 探す順、権限 0644 の拒否、知らないキー、名指した env の欠け、空の値、形の違うトークン、HOME と XDG_CONFIG_HOME の差し替え | 本書 §1、ナレッジ |
+| profile | 書いたファイルが 0600、既存の上書きの確認、端末でない入力 | 本書 §1.4 |
+| slackapi | 偽の Slack（`httptest`）で、429 の待ちと回数、誤りの分け方、本体の上限、権限の見出しの読み方 | 本書 §2、Slack の文書、実測 M1・M4 |
+| slackapi | `watch` のパッケージが `slackapi.Writer` を読み込んでいないこと（`go list -deps` で確かめる） | アーキテクチャ §5.1 |
+| tools | 権限の組み合わせごとの道具の一覧、引数の形、応答の 3 段の上限、カーソルが別の問い合わせで断られること、誤りのコードと `get_usage` の表の一致、`tooltest.ProbeMatrix`・`SchemaContract` | 本書 §3、mcptool |
+| tools（upload_file） | 設定ファイルのディレクトリ・状態のディレクトリ・資格情報の床の中のファイルを断る、`files.slack.com` 以外の URL とリダイレクトを断る、本体の送信にトークンが付かない | 本書 §3.4、pathguard |
+| wsclient | 握手の `Sec-WebSocket-Accept`（RFC 6455 §1.3 の例：`dGhlIHNhbXBsZSBub25jZQ==` → `s3pPLMBiTxaQ9kYGzzhZRbK+xOo=`）、フレームの例（§5.7 の "Hello" の単一・マスク・断片・ping）、64 ビット長、予約ビット、上限、UTF-8 | RFC 6455 |
+| wsclient | 書き手の列が一杯になる相手（読まないサーバ）でゴルーチンが増えないこと | ナレッジ |
+| socketmode | 偽の Socket Mode のサーバ（試験の中の WebSocket のサーバ）で、挨拶、受け取りの返事の時（列に書いた後）、`disconnect` の切り替え（切り替えの間の `num_connections: 2` で警告しない）、pong の無い相手、閉じる手順（サーバから・こちらから）、つなぎ直しの間隔（偽の時計） | Slack の文書、RFC 6455 §5.5.1・§7.1、実測 M2 |
+| socketmode・catchup | **生きたまま接続が死ぬ：** 偽のサーバが接続を黙って捨て（読まず、書かず）、偽の壁の時計を 10 分進める（スリープの代わり）。`alive.json` が捨てる前の時刻のまま、読み直しの始まりがそれより前になり、その間に偽の Slack に置いた返事が届くこと | 本書 §4.5、RFP 成功の基準 3 |
+| catchup | 読み直しの途中で切れたとき・列が一杯で受け取りを返さなかったとき・最初の `watch` の前に置いた知らせがあるときに、`uncovered_since` が空にならず、次の読み直しがその範囲を含むこと。接続が生きたまま読み直しが失敗したら、間隔をおいて起こし直すこと。列が一杯の間、読み直しが待ち、反応の組を集合に足さないこと。`disconnect` の切り替えでは空にする条件が崩れないこと | 本書 §4.5 |
+| events | 実測 M2a のフレームの形（ID を偽物に置き換えたもの）を入力に、分け方、ボット自身の除外、メンションの 2 重、`event_id` の重複、返事にメンションが含まれる場合 | 実測 M2a・M2b |
+| catchup | 偽の Slack で、範囲の始まり、見張る投稿の返事と反応、反応の組の差分、チャンネルと DM、スレッドの中のメンション、1 分に 40 回の速さ（偽の時計）、7 日の境、初めて動くとき、jsonl の形で止まっている間のボット自身の投稿 | 本書 §4.5 |
+| sink（los） | 偽のスーパーバイザで、`stimulus` の形が los 設計 §11.1 のとおりか、`ack` まで列に残る、起き直しで同じ `seq`、`reject`、標準入力が閉じたら終わる、長すぎる行、反応の名前の言い換え（`+1`・`+1::skin-tone-3`・`.` を含む名前・長い名前）、`--means` の頭、8 MiB を超える行を読み捨てて続ける | los 設計 §11.1・§2.1、実測 M5 |
+| sink（jsonl） | 行の形、`gap`・`warning` | 本書 §6.2 |
+| state | 壊れたファイルを脇に置いて続ける、上限、二重起動の拒否、モード 0600 | 本書 §4.7 |
+
+試験の入力に、実在のワークスペース・チャンネル・利用者の ID と、トークンは入れない。
+
+### 8.2 本物の Slack を相手にした試験（`make e2e`）
+
+- 専用の私用チャンネルで行う。要る環境変数（ボットのトークン、接続用のトークン、チャンネル、返事を付ける人のトークン）が足りなければ、飛ばさずに失敗にする。人のトークンは e2e の中で返事と反応を付けるためだけに使う。
+- 道具：投稿・直す・消す・反応・読む・ファイル・チャンネルの一覧・人。
+- 見張り：返事・反応・メンション・DM が届く。
+- **切断の試験：** 見張りを止め、8 分おいてから人のトークンで返事と反応を付け、見張りを起こす。返事と反応が、読み直しで届くこと（成功の基準 3。実測 M2c の再現）。
+- 罠の固定：`channel_types` を渡すと黙って公開の結果が返ること、`+1` で届くこと、`action_token` が返事に付かないこと。直っていたら「直った。記録を更新せよ」とログに出して通す。悪くなっていたら落とす（ナレッジ「黙って無視する上流」）。
