@@ -435,8 +435,8 @@ No real workspace, channel or user IDs, and no tokens, go into test inputs.
 
 ### 8.2 Tests against real Slack (`make e2e`)
 
-- Run in a dedicated private channel. If the needed environment variables (bot token, connection token, channel, and the token of the person who replies) are missing, fail rather than skip. The person's token is used only to add replies and reactions within the e2e.
+- Run in a dedicated private channel. If the needed environment variables (`SLACK_BOT_MCP_E2E_CHANNEL`; the person's user token `SLACK_BOT_MCP_E2E_USER_TOKEN`; the bot and connection tokens as `SLACK_BOT_MCP_E2E_BOT_TOKEN` and `SLACK_BOT_MCP_E2E_APP_TOKEN`, or the profile holding them as `SLACK_BOT_MCP_E2E_PROFILE`) are missing, fail rather than skip. The person's token (user scopes `chat:write`, `reactions:write`, `im:write`) is used only to reply, react, mention and DM within the e2e, and to delete those. The binaries are `dist/slack-bot-mcp` (`mcp`, `watch --format jsonl`).
 - Tools: post, edit, delete, react, read, file, channel list, user.
 - Watch: replies, reactions, mentions and DMs arrive.
-- **The gap test:** stop the watch, wait 8 minutes, add a reply and a reaction with the person's token, start the watch. The reply and the reaction arrive by reading again (success criterion 3; reproducing measurement M2c).
+- **The gap test:** stop the watch, add a reply and a reaction with the person's token, and start the watch 8 minutes after stopping it (past Slack's last resend at about 6 minutes, so only reading again can bring them; M2c-2). The reply and the reaction arrive by reading again (success criterion 3; reproducing measurement M2c).
 - Fixed traps: passing `channel_types` silently returns public results; 👍 arrives as `+1`; replies carry no `action_token`. If one is fixed, log "fixed; update the record" and pass. If one got worse, fail (knowledge "An upstream that silently ignores arguments").

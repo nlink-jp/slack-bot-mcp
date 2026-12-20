@@ -15,7 +15,7 @@ NOTARY_PROFILE    ?= nlink-jp-notary
 # darwin ships arm64 only (no amd64, no universal). linux/windows keep their matrix.
 PLATFORMS := darwin/arm64 linux/amd64 linux/arm64 windows/amd64
 
-.PHONY: build build-all package verify-release test vet check clean help vuln
+.PHONY: build build-all package verify-release test vet check clean help vuln e2e
 
 ## build: Build binary for the current OS/Arch → ./dist/slack-bot-mcp
 build:
@@ -32,6 +32,11 @@ build-all:
 		GOOS=$$os GOARCH=$$arch go build $(LDFLAGS) -o $(DIST_DIR)/$(BINARY)-$$os-$$arch$$ext . || exit 1; \
 	done
 	@scripts/codesign-darwin.sh $(DIST_DIR)/$(BINARY)-darwin-arm64 "$(CODESIGN_IDENTITY)" "$(BINARY)"
+
+## e2e: the test against real Slack (design §8.2); needs the environment
+## e2e/e2e_test.go names, and takes about 12 minutes.
+e2e: build
+	go test -tags e2e -count=1 -v -timeout 30m ./e2e
 
 ## vuln: known vulnerabilities in the modules and the standard library each
 ## release build uses (govulncheck) — once per platform in PLATFORMS, with the
