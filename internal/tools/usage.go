@@ -33,7 +33,8 @@ operator for one that is missing.
 		"search_joined":  "find messages by a text (case ignored), by who posted (user: posts only, not join or topic notices; a webhook's post is not found), or both, in the channels and DMs the bot is in, over days 1-30 (7), newest first. Thread replies are searched too, in threads whose parent is within the range; a reply has thread_ts different from ts. At most 200 calls to Slack, 20000 messages and max_seconds 10-600 (50); at 30 calls a minute the default reads at most 30 calls. When something is left unread, incomplete gives the reason and the channels and threads not read to the end (50 of each, with totals): the matches are those in what was read. Read the threads with read_thread, or narrow channels or days.",
 		"search_slack":   "Slack's own search of the workspace, with the action_token of a mention or DM (valid about 20 to 30 minutes); finds what that person may see in public channels. limit 1-20 (20).",
 		"list_channels":  "the channels and DMs the bot is in. limit 1-200 (100).",
-		"get_user":       "a person by user ID.",
+		"get_user":       "a person by user ID: name, real_name, display_name, is_bot, deleted, tz. Display names are chosen by each person and can be shared or taken: decide who someone is by ID, and ask when unsure.",
+		"list_members":   "the members of a channel or DM the bot is in, 30 a page, as get_user gives them; deleted people and bots (unless include_bots) are left out and counted in omitted. ids_only gives only IDs. An empty page with next_cursor is not the end; unresolved means not looked up.",
 		"upload_file":    "send a file from your work directory (work_dir, and path inside it) to a channel, or into a thread with thread_ts. At most 50 MiB. Credential files, this server's settings and state, and links are refused.",
 		"get_usage":      "this reference.",
 	}

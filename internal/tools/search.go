@@ -15,9 +15,9 @@ import (
 )
 
 // joinedChannels lists the channels and DMs the bot is in, of the kinds it
-// may both list and read, leaving out archived ones. unlisted names the
-// kinds it may read but not list.
-func (h *handlers) joinedChannels(call func(slackapi.Method, slackapi.Args) (*slackapi.Response, error)) (ids, unlisted []string, err error) {
+// may list (and, with needHistory, also read), leaving out archived ones.
+// unlisted names the kinds it may read but not list.
+func (h *handlers) joinedChannels(call func(slackapi.Method, slackapi.Args) (*slackapi.Response, error), needHistory bool) (ids, unlisted []string, err error) {
 	var kinds []string
 	for _, k := range []struct{ kind, read, history string }{
 		{"public_channel", "channels:read", "channels:history"},
@@ -25,7 +25,7 @@ func (h *handlers) joinedChannels(call func(slackapi.Method, slackapi.Args) (*sl
 		{"im", "im:read", "im:history"},
 	} {
 		switch {
-		case h.scopes[k.read] && h.scopes[k.history]:
+		case h.scopes[k.read] && (h.scopes[k.history] || !needHistory):
 			kinds = append(kinds, k.kind)
 		case h.scopes[k.history]:
 			unlisted = append(unlisted, map[string]string{"public_channel": "public channels", "private_channel": "private channels", "im": "DMs"}[k.kind])

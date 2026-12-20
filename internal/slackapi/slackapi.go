@@ -44,6 +44,7 @@ var (
 	ConversationsReplies   = Method{core.Method{Name: "conversations.replies"}}
 	ReactionsGet           = Method{core.Method{Name: "reactions.get"}}
 	UsersConversations     = Method{core.Method{Name: "users.conversations"}}
+	ConversationsMembers   = Method{core.Method{Name: "conversations.members"}}
 	UsersInfo              = Method{core.Method{Name: "users.info"}}
 	AssistantSearchContext = Method{core.Method{Name: "assistant.search.context"}}
 	// AppsConnectionsOpen takes the connection token (xapp), not the bot's.

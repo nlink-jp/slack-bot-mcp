@@ -13,6 +13,7 @@ import (
 
 	"github.com/nlink-jp/mcptool"
 
+	"github.com/nlink-jp/slack-bot-mcp/internal/events"
 	"github.com/nlink-jp/slack-bot-mcp/internal/slackapi"
 	"github.com/nlink-jp/slack-bot-mcp/internal/slackapi/writer"
 	"github.com/nlink-jp/slack-bot-mcp/internal/toolerr"
@@ -183,8 +184,18 @@ func (h *handlers) tools() []entry {
 	if h.has("users:read") {
 		add("get_user", func(s *mcptool.Server) error {
 			return mcptool.Add(s, mcptool.Tool{Name: "get_user", Annotations: json.RawMessage(readOnly),
-				Description: "Look up a person (or a bot) by user ID: names, whether it is a bot, and time zone.",
+				Description: "Look up a person (or a bot) by user ID: user name, full name, display name, whether it is a bot, whether the account was deleted, and time zone. Each person chooses their own display name: one name may belong to several people, and another person or a bot can take it. Decide who someone is by user ID, not by a name alone: compare the full name, the user name and whether it is a bot, and ask when unsure.",
 				InputSchema: schema(`"user"`, `"user":{"type":"string","description":"The user ID, such as U0123ABCD."}`)}, h.getUser)
+		})
+	}
+	if h.has(readScopes...) && h.has("users:read") {
+		add("list_members", func(s *mcptool.Server) error {
+			return mcptool.Add(s, mcptool.Tool{Name: "list_members", Annotations: json.RawMessage(readOnly),
+				Description: "List the members of a channel or a DM the bot is in, private ones included, with their names in get_user's shape, 30 at most a page. Deleted people are left out, and bots unless include_bots; omitted counts what was left out. ids_only returns only the IDs, leaving nobody out. A page can be empty after leaving people out while next_cursor is there: go on with it. Someone not looked up comes back as unresolved. A conversation the bot is not in is refused. Each person chooses their own display name: one name may belong to several people, and another person or a bot can take it. Decide who someone is by user ID, not by a name alone: compare the full name, the user name and whether it is a bot, and ask when unsure.",
+				InputSchema: schema(`"channel"`, pChannel+
+					`,"limit":{"type":"integer","minimum":1,"maximum":30,"description":"The most members a page. Default 30."},`+pCursor+
+					`,"ids_only":{"type":"boolean","description":"Return only user IDs, without looking anyone up. Default false."}`+
+					`,"include_bots":{"type":"boolean","description":"Also list bots (the bot itself included). Default false."}`)}, h.listMembers)
 		})
 	}
 	if h.has("files:write") {
@@ -727,6 +738,7 @@ type user struct {
 	RealName        string   `json:"real_name,omitempty"`
 	DisplayName     string   `json:"display_name,omitempty"`
 	IsBot           bool     `json:"is_bot"`
+	Deleted         bool     `json:"deleted"`
 	TZ              string   `json:"tz,omitempty"`
 	TruncatedFields []string `json:"truncated_fields,omitempty"`
 }
@@ -735,9 +747,20 @@ func (h *handlers) getUser(ctx context.Context, a userArgs) (any, error) {
 	if err := checkUser("user", a.User); err != nil {
 		return nil, err
 	}
-	resp, err := h.slack.Read.Call(ctx, slackapi.UsersInfo, slackapi.Args{"user": a.User})
+	out, err := h.lookUp(ctx, a.User)
 	if err != nil {
 		return nil, toolerr.FromSlack(err)
+	}
+	return out, nil
+}
+
+// lookUp reads one person with users.info into get_user's shape. Names are
+// read from profile: the top-level real_name is empty for deleted people,
+// and Slackbot does not carry is_bot (measurement M8).
+func (h *handlers) lookUp(ctx context.Context, id string) (user, error) {
+	resp, err := h.slack.Read.Call(ctx, slackapi.UsersInfo, slackapi.Args{"user": id})
+	if err != nil {
+		return user{}, err
 	}
 	var raw struct {
 		User struct {
@@ -745,6 +768,7 @@ func (h *handlers) getUser(ctx context.Context, a userArgs) (any, error) {
 			Name     string `json:"name"`
 			RealName string `json:"real_name"`
 			IsBot    bool   `json:"is_bot"`
+			Deleted  bool   `json:"deleted"`
 			TZ       string `json:"tz"`
 			Profile  struct {
 				DisplayName string `json:"display_name"`
@@ -753,12 +777,13 @@ func (h *handlers) getUser(ctx context.Context, a userArgs) (any, error) {
 		} `json:"user"`
 	}
 	if err := resp.Decode(&raw); err != nil {
-		return nil, toolerr.FromSlack(err)
+		return user{}, err
 	}
 	u := raw.User
-	out := user{ID: u.ID, Name: u.Name, RealName: u.RealName, DisplayName: u.Profile.DisplayName, IsBot: u.IsBot, TZ: u.TZ}
+	out := user{ID: u.ID, Name: u.Name, RealName: u.Profile.RealName, DisplayName: u.Profile.DisplayName,
+		IsBot: u.IsBot || u.ID == events.Slackbot, Deleted: u.Deleted, TZ: u.TZ}
 	if out.RealName == "" {
-		out.RealName = u.Profile.RealName
+		out.RealName = u.RealName
 	}
 	t := truncations{}
 	t.clip(&out.Name, "name")

@@ -169,7 +169,7 @@ func (h *handlers) searchJoined(ctx context.Context, a joinedArgs) (any, error) 
 			}
 			return s.call(half, m, args)
 		}
-		channels, unlisted, err = h.joinedChannels(listCall)
+		channels, unlisted, err = h.joinedChannels(listCall, true)
 		if err != nil {
 			var ec errCap
 			r := ""

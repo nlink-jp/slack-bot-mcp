@@ -160,12 +160,13 @@ func TestToolsByPermission(t *testing.T) {
 		scopes []string
 		want   []string
 	}{
-		{all, []string{"post_message", "update_message", "delete_message", "add_reaction", "read_channel", "read_thread", "search_joined", "search_slack", "list_channels", "get_user", "upload_file", "get_usage"}},
+		{all, []string{"post_message", "update_message", "delete_message", "add_reaction", "read_channel", "read_thread", "search_joined", "search_slack", "list_channels", "get_user", "list_members", "upload_file", "get_usage"}},
 		{[]string{"search:read.public"}, []string{"search_slack", "get_usage"}},
 		{nil, []string{"get_usage"}},
 		{[]string{"chat:write"}, []string{"post_message", "update_message", "delete_message", "get_usage"}},
 		{[]string{"im:history"}, []string{"read_channel", "read_thread", "get_usage"}},
-		{[]string{"groups:read", "users:read"}, []string{"list_channels", "get_user", "get_usage"}},
+		{[]string{"groups:read", "users:read"}, []string{"list_channels", "get_user", "list_members", "get_usage"}},
+		{[]string{"users:read"}, []string{"get_user", "get_usage"}},
 		{[]string{"reactions:write", "files:write"}, []string{"add_reaction", "upload_file", "get_usage"}},
 		{[]string{"channels:history", "channels:read"}, []string{"read_channel", "read_thread", "search_joined", "list_channels", "get_usage"}},
 	} {
