@@ -155,11 +155,13 @@ func (h *handlers) tools() []entry {
 	if h.has(historyScopes...) && h.has(readScopes...) {
 		add("search_joined", func(s *mcptool.Server) error {
 			return mcptool.Add(s, mcptool.Tool{Name: "search_joined", Annotations: json.RawMessage(readOnly),
-				Description: "Find messages containing a text (case ignored) in the channels and DMs the bot is in, over the last days, newest first. Thread replies are not searched. It reads at most 5000 messages with at most 40 calls to Slack; when it stops early, incomplete names why and the channels not read to the end.",
-				InputSchema: schema(`"query"`, `"query":{"type":"string","description":"The text to find, 1 to 200 characters."},`+
+				Description: "Find messages in the channels and DMs the bot is in over the last days: by a text (case ignored), by who posted (user), or both. Thread replies are searched too, but only in threads whose parent is within the range: a wider days reaches further. A post sent by a webhook or a workflow (bot_id only) is not found by user. Newest first; a reply is a message whose thread_ts differs from its ts. Calls to Slack are spaced to at most 30 a minute, so the default max_seconds of 50 reads at most 30 calls: give a longer max_seconds to read more. When something was left unread, incomplete says why and lists the channels and threads not read to the end; the matches are then those in what was read, not necessarily the newest over the whole range. Read those threads with read_thread, or search fewer channels or days.",
+				InputSchema: schema(``, `"query":{"type":"string","description":"The text to find, 1 to 200 characters. Give query, user, or both."},`+
+					`"user":{"type":"string","description":"Only this person's posts: their user ID, such as U0123ABCD (find it with list_members or get_user). Join and leave notices, topic changes and pins are not posts."},`+
 					`"channels":{"type":"array","maxItems":20,"items":{"type":"string"},"description":"Only these channel IDs (at most 20). Default: every channel and DM the bot is in."},`+
 					`"days":{"type":"integer","minimum":1,"maximum":30,"description":"How many days back. Default 7."},`+
-					`"limit":{"type":"integer","minimum":1,"maximum":100,"description":"The most messages to return. Default 20."}`)}, h.searchJoined)
+					`"limit":{"type":"integer","minimum":1,"maximum":100,"description":"The most messages to return. Default 20."},`+
+					`"max_seconds":{"type":"integer","minimum":10,"maximum":600,"description":"How long the search may take, 10 to 600 seconds. Default 50, within an agent runtime's usual wait of 60 seconds for a tool; give more only when the caller waits longer."}`)}, h.searchJoined)
 		})
 	}
 	if h.has("search:read.public") {
@@ -398,7 +400,10 @@ type slackMessage struct {
 	Text       string `json:"text"`
 	ThreadTS   string `json:"thread_ts"`
 	ReplyCount int    `json:"reply_count"`
-	Reactions  []struct {
+	// Subtype and LatestReply are read by search_joined (design §3.4).
+	Subtype     string `json:"subtype"`
+	LatestReply string `json:"latest_reply"`
+	Reactions   []struct {
 		Name  string `json:"name"`
 		Count int    `json:"count"`
 	} `json:"reactions"`
