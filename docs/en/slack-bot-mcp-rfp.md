@@ -2,6 +2,7 @@
 
 > Generated: 2026-12-20
 > Status: Approved (2026-12-20, revised) (first approved 2026-12-20; revised after the design-phase measurements and approved again the same day; the Phase 2b revision taking sleep out of the gap examples approved the same day)
+> Revision (v0.2.0, awaiting approval): `search_joined` also searches thread replies, can narrow by who posted, and has higher bounds cut by time. `find_user` is added to find people by name, and `get_user` reads names from `profile` (2026-12-20, at the user's request; measurement M8).
 
 slack-bot-mcp is a product with which an agent uses Slack under its own bot identity. It has an MCP server and a connector that watches for replies and reactions.
 
@@ -47,10 +48,11 @@ At start-up the server reads from Slack the permissions its token holds (the `X-
 | `add_reaction` | Adds a reaction to a post | `reactions:write` |
 | `read_channel` | Reads recent posts in a channel | `channels:history`, `groups:history`, `im:history` |
 | `read_thread` | Reads the replies in a thread | as above |
-| `search_joined` | Reads the history of the channels the bot is in and filters it by words, with limits on the period and the count read | as above |
+| `search_joined` | Reads the history and the thread replies of the channels the bot is in (private channels and DMs included) and filters them by words or by who posted, with bounds on the period, the calls, the count read and the time | as above |
 | `search_slack` | Takes an `action_token` and searches public channels with Slack's search (`assistant.search.context`). It does not accept the kinds of channel to search (`channel_types`): given private channels, Slack silently returns public-channel results (measurement M3) | `search:read.public` |
 | `list_channels` | Lists the channels the bot is in | `channels:read`, `groups:read` |
 | `get_user` | Looks up a name and the like from a user ID | `users:read` |
+| `find_user` | Finds a user ID from a name (part of the user name, full name or display name), so that when asked "reply to Tanaka's post" the agent can learn that person's ID | `users:read` |
 | `upload_file` | Attaches a file inside the work directory to a post. The work directory comes as an argument of the call (org ADR-021); the check is `nlink-jp/pathguard` (ADR-022) | `files:write` |
 | `get_usage` | Returns the usage guide (the rule for the organization's MCP servers) | none |
 
@@ -228,3 +230,4 @@ Reason: It fits the definition of a Slack automation tool that runs under a bot 
 - **Revision (2026-12-20, after the design-phase measurements):** while preparing the measurement, the user pointed out that having to invite two bots looked like a practical obstacle. What the split protected was that the reading connector cannot write; two options were laid out: one app with only the connection token for the connector (option C), and one app with the connector also holding the bot token (option B). The user chose one app. The measurements showed that the connection token can neither read nor write, and that notices from a gap longer than about 6 minutes are lost and can be read again only with the bot token. The user chose option B (nothing dropped). Success criteria 2 and 3, the connector and the showing of tools in §2, §3, Phase 1 of §4, §5, §7 and §8 were revised to match ([measurement record](work/2026-12-20-slack-measurements.md)).
 - **The search argument:** the measurement showed that naming private channels raises no error and silently returns public-channel results, so `search_slack` does not accept the kinds of channel to search.
 - **Revision (2026-12-20, Phase 2b):** "the Mac sleeping" was taken out of the gap examples in success criterion 3. The Mac it runs on is not put to sleep (the premise the user gave in los's RFP phase), yet I had listed it. No check puts the real Mac to sleep.
+- **Revision (2026-12-20, v0.2.0):** after the release the user raised two points. (1) "Change the design so thread replies can be searched too": `search_joined` read only channel history and did not search thread replies. Searching replies takes more Slack calls per call, and the user chose to raise the bound (a call may take minutes). nagent waits only 60 seconds for a tool's answer by default, so the bound is set by time as well as by calls (default 50 seconds, up to 600 by argument). (2) "When told 'reply to Tanaka's post', the agent needs to know that person's ID": `get_user` only looked a name up from an ID. `find_user`, which finds an ID from a name, and narrowing `search_joined` by who posted are added (the user chose both).

@@ -1,6 +1,7 @@
 # 詳細設計：slack-bot-mcp
 
 > Status: Approved（2026-12-20。同日、los の `split_delivery` を受けた改訂と、段 2a の実測を受けた `post_message` の `thread_ts` の確かめと、段 2b でスリープを前提から外した改訂と、接続の TLS を 1.3 だけにした改訂も承認。リリースの前の独立の検証を受けた改訂のうち、`link_disabled` から戻ったときに `health` を 1 分待って戻す決まりと、Windows 版を配らないことも承認）
+> 改訂（v0.2.0、承認待ち）：`search_joined` がスレッドの返事も探し、投稿した人で絞れ、上限を上げて時間で区切る。名前から人を探す `find_user` を足し、`get_user` の名前を `profile` から読む（2026-12-20、利用者の依頼。実測 M8）。
 > 部品と判断の理由：[アーキテクチャ](architecture.ja.md)
 
 部品ごとに、入力・出力・手順・上限・誤りと悪意のある入力の扱い・試験を書く。試験の「答えを決めるもの」は、実装から取らず、RFC・Slack の文書・実測の記録・los の約束から取る。
@@ -114,7 +115,7 @@ app_token = "xapp-…"              # watch に使うときだけ
 | `conversations.history`・`conversations.replies` | tools・catchup | |
 | `reactions.get` | catchup | |
 | `users.conversations` | tools・catchup | |
-| `users.info` | tools | |
+| `users.info`・`users.list` | tools | |
 | `assistant.search.context` | tools | |
 | `files.getUploadURLExternal`・`files.completeUploadExternal`（と、返された URL への本体の送信） | tools | 書く |
 | `apps.connections.open`（接続用のトークン） | socketmode・doctor | |
@@ -140,7 +141,7 @@ app_token = "xapp-…"              # watch に使うときだけ
 | `search_joined` | 上のどれか、かつ `channels:read`・`groups:read`・`im:read` のどれか |
 | `search_slack` | `search:read.public` |
 | `list_channels` | `channels:read`・`groups:read`・`im:read` のどれか |
-| `get_user` | `users:read` |
+| `get_user`・`find_user` | `users:read` |
 | `upload_file` | `files:write` |
 | `get_usage` | いつも |
 
@@ -177,13 +178,18 @@ app_token = "xapp-…"              # watch に使うときだけ
 - **`read_thread`** `{channel, thread_ts, limit?, cursor?, message_ts?, text_offset?}`
   - 既定：スレッドの親と返事（古い順）。形は `read_channel` と同じ。
   - `message_ts` を渡すと、その 1 件の `text` を `text_offset`（既定 0）から 16,000 文字返し、続きがあれば `next_offset` を付ける。チャンネルの投稿も、`thread_ts` に同じ `ts` を渡せば読める。`message_ts` と `limit`・`cursor` は一緒に渡せず、`text_offset` は `message_ts` と一緒のときだけ受ける（`invalid_arguments`）。
-- **`search_joined`** `{query, channels?, days?, limit?}`
-  - `query` は 1〜200 文字。大文字小文字を区別しない部分一致（Unicode の小文字にそろえて比べる）。
+- **`search_joined`** `{query?, user?, channels?, days?, limit?, max_seconds?}`
+  - `query` は 1〜200 文字。大文字小文字を区別しない部分一致（Unicode の小文字にそろえて比べる）。`user` は投稿した人の ID（`get_user` と同じ形）で、その人の投稿だけにする。`query` と `user` の少なくとも一方が要り（無ければ `invalid_arguments`）、両方あれば両方に当たるものだけ。
   - `channels` は 20 個まで。省けば、ボットが入っているチャンネルと DM のうち、一覧の権限（`…:read`）と読む権限（`…:history`）の両方がある種類のものすべて（`users.conversations`。アーカイブされたものは除く）。読む権限だけがある種類は探さず、`note` でその種類を伝える（`channels` で名指せば読める）。Slackbot（`USLACKBOT`）との DM も除く。一覧には出るが、ボットのトークンでは読めない（段 3 の確かめ）。
-  - `days` は 1〜30、既定 7。`limit` は 1〜100、既定 20。
-  - 1 回の呼び出しで、Slack の呼び出しは 40 回まで、読む投稿は 5,000 件まで。どちらかに当たったら止め、`incomplete: {"reason": "call_cap"|"message_cap"|"rate_limited", "channels_unread": [...]}` を付ける。
-  - スレッドの中の返事は読まない（`conversations.history` が返さない）。説明に書く。
-  - 結果：一致した投稿（新しい順、`channel` を足した `read_channel` の形）、`scanned`（チャンネル数と投稿数）。
+  - `days` は 1〜30、既定 7。`limit` は 1〜100、既定 20。`max_seconds` は 10〜600、既定 50。
+  - **スレッドの返事も探す。** 手順：
+    1. チャンネルごとに、履歴（`conversations.history`）を `days` の範囲で最後まで読み、照らす。一致が `limit` 件そろっても、チャンネルの中で止めない（前に読んだ親より古い親に、新しい返事がありうるため）。
+    2. 読んだ親のうち、`latest_reply` が範囲の中にあるものを、`latest_reply` の新しい順に並べる。並べた順にスレッドを `conversations.replies`（`oldest` は範囲の始まり）で読み、親を除いて照らす。
+    3. 一致が `limit` 件そろい、新しい方から `limit` 件目の一致の `ts` が、次に読むスレッドの `latest_reply` より新しければ、そこで終える（残りのスレッドからは、それより新しい一致は出ないため）。
+  - 親が範囲より前にあるスレッドの返事は探さない。ボットのトークンで、チャンネルの最近の返事をまとめて取る方法は、Slack の検索しか無く、ボットの検索は公開チャンネルだけである（実測 M3）。説明に書き、`days` を広げればその分だけ拾えると添える。
+  - 上限：1 回の呼び出しで、Slack の呼び出しは 200 回まで、読む投稿は 20,000 件まで、時間は `max_seconds` まで。時間の既定の 50 秒は、nagent が道具の答えを待つ既定の 60 秒に収めるためで、長く待てる呼び手は 600 秒まで延ばせる。最初の 40 回は間を空けずに呼び、41 回目からは 1.5 秒に 1 回にする（1 分に 40 回。`conversations.history`・`conversations.replies` は Tier 3 で、毎分 50 回以上。§2.2）。時間は呼び出しの ctx の期限にし、429 の待ち（§2.2）もその期限で切れる。
+  - どれかの上限に当たったら止め、`incomplete: {"reason": "call_cap"|"message_cap"|"time_cap"|"rate_limited", "channels_unread": [...], "threads_unread": [{"channel","thread_ts"}, ...], "threads_unread_total": n}` を付ける。`threads_unread` は、読めなかったスレッドを `latest_reply` の新しい順に 50 件まで。エージェントは、`read_thread` で読むか、チャンネルか期間を絞って探し直せる。
+  - 結果：一致した投稿（新しい順、`channel` を足した `read_channel` の形。スレッドの返事には `thread_ts` が付く）、`scanned`（チャンネル数・スレッド数・投稿数）。
 - **`search_slack`** `{action_token, query, limit?, cursor?}`
   - `action_token` は 1〜256 文字の `[A-Za-z0-9.]`。`query` は 1〜500 文字。
   - `limit` は 1〜20（省けば Slack の既定の 20）、`cursor` はほかの道具と同じく問い合わせ（`query`）に結び付けて包む。どちらも効くことを実測した（M6：別の問い合わせに渡した `cursor` は黙って 0 件になり、21 は黙って 20 になる）。`action_token` は結び付けに含めない（新しいもので同じ検索を続けられる）。`channel_types` は受けない（実測 M3）。
@@ -191,7 +197,13 @@ app_token = "xapp-…"              # watch に使うときだけ
   - `invalid_action_token` は `action_token_expired` として返し、「`action_token` は受け取ってから 20〜30 分ほどで使えなくなる。新しい話しかけが要る」と書く。
   - 結果：投稿の一覧（`channel`・`ts`・`user`・`text`（1 段目の上限）・`permalink`）。`channel` か `ts` の形が合わない一致は、結果に入れない。
 - **`list_channels`** `{limit?, cursor?}` → `users.conversations`（権限のある種類だけ）。各要素は `id`・`name`・`is_private`・`is_im`・`user`（DM の相手）。`limit` は 1〜200、既定 100。
-- **`get_user`** `{user}` → `id`・`name`・`real_name`・`display_name`・`is_bot`・`tz`。
+- **`get_user`** `{user}` → `id`・`name`・`real_name`・`display_name`・`is_bot`・`deleted`・`tz`。名前は `profile` から読む（最上位の `real_name` は、削除された人では空だった。実測 M8）。Slackbot（`USLACKBOT`）は `is_bot: true` にする（Slack は付けない。実測 M8）。
+- **`find_user`** `{query, limit?}`
+  - `query` は 1〜100 文字。ユーザー名（`name`）・氏名（`profile.real_name`）・表示名（`profile.display_name`）と、それぞれの正規化した形（`profile.*_normalized`）に、大文字小文字を区別しない部分一致で照らす（Unicode の小文字にそろえる）。正規化した形は全角のカタカナを半角にしていた（実測 M8。Slack の文書の「非ラテン文字を取り除く」とは違う）ので、両方に照らせば、全角で書いても半角で書いても当たる。漢字とローマ字の言い換えはしない。説明に「見つからなければ、ローマ字・下の名前・表示名でも試す」と書く。
+  - `users.list`（`limit=200`）を最後のページまで読む。削除された人（`deleted`）は除く。ボット（`is_bot` と Slackbot）は `is_bot: true` を付けて残す。
+  - 読み切った一覧は、サーバのプロセスの中に 10 分だけ持ち、その間の呼び出しは Slack を呼ばずに照らす。`users.list` は Tier 2（毎分 20 回ほど）で、照らすたびに全ページを読むと詰まるため。
+  - 読むのは 25 ページ（5,000 人）まで、時間は 50 秒まで。どちらかに当たるか 429 の待ちが期限を越えたら、読んだ分で照らし、`incomplete: {"reason": "page_cap"|"time_cap"|"rate_limited"}` を付ける。読み切れなかった一覧は持たない。
+  - `limit` は 1〜50、既定 10。結果：一致した人（`get_user` と同じ形）を `name` の順に `limit` 件まで、と `matched`（一致の数。`limit` を超えた分も数える）。
 - **`upload_file`** `{work_dir, path, channel, thread_ts?, title?, initial_comment?}`
   - `work_dir` は `mcptool/workdir` の `Resolve` で決め、`path` はその中の相対パス。リゾルバは `workdir.New` に、守る場所として設定ファイルを探す 3 つのディレクトリ（§1.2）と、jsonl の形の既定の状態のディレクトリを `pathguard.ServerDir` で渡して作る。
   - ファイルはマシンの外へ出るので、`OutboundPath` で判定する（資格情報の床と守る場所を断る）。外へ出るもの・リンク・ふつうのファイルでないものも断る。Slack の文に仕込まれた指示で、設定ファイル（すべてのプロファイルのトークン）を投稿させる道を塞ぐためである（独立の検証の所見 3）。
@@ -423,6 +435,7 @@ app_token = "xapp-…"              # watch に使うときだけ
 | slackapi | 偽の Slack（`httptest`）で、429 の待ちと回数、誤りの分け方、本体の上限、権限の見出しの読み方 | 本書 §2、Slack の文書、実測 M1・M4 |
 | slackapi | `watch` のパッケージが `slackapi.Writer` を読み込んでいないこと（`go list -deps` で確かめる） | アーキテクチャ §5.1 |
 | tools | 権限の組み合わせごとの道具の一覧、引数の形、応答の 3 段の上限、カーソルが別の問い合わせで断られること、誤りのコードと `get_usage` の表の一致、`tooltest.ProbeMatrix`・`SchemaContract` | 本書 §3、mcptool |
+| tools（search_joined・find_user） | スレッドの返事が見つかること、範囲より前の親のスレッドを読まないこと、`latest_reply` の順と早めの終わり（終えたときに、読まなかったスレッドにそれより新しい一致が無いこと）、`user` の絞り込みと `query` との組み合わせ、`query` も `user` も無ければ断ること、41 回目からの間（偽の時計）、`max_seconds` の期限で 429 の待ちが切れること、`threads_unread` の並びと 50 件の上限。`find_user` の全角・半角・大文字小文字の当たり、削除された人を除くこと、Slackbot を `is_bot` にすること、10 分の持ち、読み切れなかった一覧を持たないこと、25 ページの上限 | 本書 §3.4、実測 M3・M8、Slack の文書（Tier） |
 | tools（upload_file） | 設定ファイルのディレクトリ・状態のディレクトリ・資格情報の床の中のファイルを断る、`files.slack.com` 以外の URL とリダイレクトを断る、本体の送信にトークンが付かない | 本書 §3.4、pathguard |
 | wsclient | 握手の `Sec-WebSocket-Accept`（RFC 6455 §1.3 の例：`dGhlIHNhbXBsZSBub25jZQ==` → `s3pPLMBiTxaQ9kYGzzhZRbK+xOo=`）、フレームの例（§5.7 の "Hello" の単一・マスク・断片・ping）、64 ビット長、予約ビット、上限、UTF-8 | RFC 6455 |
 | wsclient | 書き手の列が一杯になる相手（読まないサーバ）でゴルーチンが増えないこと | ナレッジ |
@@ -440,7 +453,7 @@ app_token = "xapp-…"              # watch に使うときだけ
 ### 8.2 本物の Slack を相手にした試験（`make e2e`）
 
 - 専用の私用チャンネルで行う。要る環境変数（チャンネル `SLACK_BOT_MCP_E2E_CHANNEL`、人の利用者トークン `SLACK_BOT_MCP_E2E_USER_TOKEN`、ボットのトークンと接続用のトークン `SLACK_BOT_MCP_E2E_BOT_TOKEN`・`SLACK_BOT_MCP_E2E_APP_TOKEN`、またはそれを持つプロファイル `SLACK_BOT_MCP_E2E_PROFILE`）が足りなければ、飛ばさずに失敗にする。人のトークン（利用者の権限 `chat:write`・`reactions:write`・`im:write`）は、e2e の中で返事・反応・話しかけ・DM を付けて消すためだけに使う。動かすのは `dist/slack-bot-mcp`（`mcp` と `watch --format jsonl`）。
-- 道具：投稿・直す・消す・反応・読む・ファイル・チャンネルの一覧・人。
+- 道具：投稿・直す・消す・反応・読む・ファイル・チャンネルの一覧・人。人のトークンで付けたスレッドの返事を `search_joined` が見つけ、`user` で人の投稿だけに絞れること。`find_user` が、人の名前の一部から人の ID を返すこと。
 - 見張り：返事・反応・メンション・DM が届く。
 - **切断の試験：** 見張りを止め、人のトークンで返事と反応を付け、止めてから 8 分たってから見張りを起こす（Slack の最後の送り直しの約 6 分を過ぎ、読み直しでしか届かないようにする。M2c-2）。返事と反応が、読み直しで届くこと（成功の基準 3。実測 M2c の再現）。
 - 罠の固定：`channel_types=private_channel` を渡しても誤りにならず、ボットの検索が私用チャンネルを見つけないこと、👍 が `+1` で届くこと。`action_token` が返事に付かないことは固定しない（見張りは返事に付けないので、製品の出力では見えない。見るには 2 本目の Socket Mode の接続が要り、知らせを取り合うため。実測 M3 の記録のみ）。直っていたら「直った。記録を更新せよ」とログに出して通す。悪くなっていたら落とす（ナレッジ「黙って無視する上流」）。

@@ -1,6 +1,7 @@
 # Detailed design: slack-bot-mcp
 
 > Status: Approved (2026-12-20, including the same day's revision for los's `split_delivery`, the check of `post_message`'s `thread_ts` that followed Phase 2a's measurement, and the Phase 2b revisions taking sleep out of the premises and requiring TLS 1.3 for the connection; of the revisions after the independent verification before release, also the rule that `health` waits a minute before recovering from `link_disabled`, and shipping no Windows build)
+> Revision (v0.2.0, awaiting approval): `search_joined` also searches thread replies, can narrow by who posted, and has higher bounds cut by time. `find_user` is added to find people by name, and `get_user` reads names from `profile` (2026-12-20, at the user's request; measurement M8).
 > Components and the reasons for decisions: [architecture](architecture.md)
 
 Per component: inputs, outputs, procedure, bounds, handling of errors and hostile input, and tests. What decides a test's expected result is never taken from the implementation, but from the RFCs, Slack's documentation, the measurement record and the los contract.
@@ -114,7 +115,7 @@ Checks in order and prints for each "good / bad, and what to do next". No token 
 | `conversations.history`, `conversations.replies` | tools, catchup | |
 | `reactions.get` | catchup | |
 | `users.conversations` | tools, catchup | |
-| `users.info` | tools | |
+| `users.info`, `users.list` | tools | |
 | `assistant.search.context` | tools | |
 | `files.getUploadURLExternal`, `files.completeUploadExternal` (and sending the body to the returned URL) | tools | writes |
 | `apps.connections.open` (connection token) | socketmode, doctor | |
@@ -140,7 +141,7 @@ The client handed to `watch` is a type that accepts only the methods without the
 | `search_joined` | any of the above, and any of `channels:read`, `groups:read`, `im:read` |
 | `search_slack` | `search:read.public` |
 | `list_channels` | any of `channels:read`, `groups:read`, `im:read` |
-| `get_user` | `users:read` |
+| `get_user`, `find_user` | `users:read` |
 | `upload_file` | `files:write` |
 | `get_usage` | always |
 
@@ -177,13 +178,18 @@ Channels are checked against `^[CGD][A-Z0-9]{2,20}$`, `ts` against `^\d{10}\.\d{
 - **`read_thread`** `{channel, thread_ts, limit?, cursor?, message_ts?, text_offset?}`
   - Default: the thread's parent and replies (oldest first), in `read_channel`'s shape.
   - With `message_ts`, returns that one message's `text` from `text_offset` (default 0), 16,000 characters, with `next_offset` if more remains. A channel post can be read too by passing its `ts` as `thread_ts`. `message_ts` is not taken together with `limit` or `cursor`, and `text_offset` only with `message_ts` (`invalid_arguments`).
-- **`search_joined`** `{query, channels?, days?, limit?}`
-  - `query` 1–200 characters. Case-insensitive substring match (compared after Unicode lowercasing).
+- **`search_joined`** `{query?, user?, channels?, days?, limit?, max_seconds?}`
+  - `query` 1–200 characters. Case-insensitive substring match (compared after Unicode lowercasing). `user` is the ID of who posted (the shape `get_user` takes) and keeps that person's posts only. At least one of `query` and `user` is required (`invalid_arguments` otherwise); with both, a message must match both.
   - `channels` up to 20. If omitted, every channel and DM the bot is in, of the kinds it has both the permission to list (`…:read`) and to read (`…:history`) (`users.conversations`; archived ones left out). A kind it may read but not list is not searched, and `note` names it (it can be named in `channels`). Also left out is the DM with Slackbot (`USLACKBOT`), which is listed but cannot be read with a bot token (Phase 3 check).
-  - `days` 1–30, default 7. `limit` 1–100, default 20.
-  - Per call, at most 40 Slack calls and 5,000 messages read. On hitting either, stop and add `incomplete: {"reason": "call_cap"|"message_cap"|"rate_limited", "channels_unread": [...]}`.
-  - Thread replies are not read (`conversations.history` does not return them). Said in the description.
-  - Result: matching messages (newest first, `read_channel`'s shape plus `channel`) and `scanned` (channels and messages).
+  - `days` 1–30, default 7. `limit` 1–100, default 20. `max_seconds` 10–600, default 50.
+  - **Thread replies are searched too.** The steps:
+    1. For each channel, read the history (`conversations.history`) over `days` to its end and match it. Do not stop inside a channel once `limit` matches are found (a parent older than one already read may have newer replies).
+    2. Of the parents read, take those whose `latest_reply` is inside the range, newest `latest_reply` first. Read each thread in that order with `conversations.replies` (`oldest` at the start of the range) and match its replies, the parent left out.
+    3. Once there are `limit` matches and the `limit`-th newest match has a `ts` newer than the next thread's `latest_reply`, end there (no thread left can give a newer match).
+  - Replies in a thread whose parent is before the range are not searched. With a bot token the only way to get a channel's recent replies at once is Slack's search, and the bot's search covers public channels only (measurement M3). Said in the description, with a note that a wider `days` reaches that much further.
+  - Bounds: per call, at most 200 Slack calls, 20,000 messages read and `max_seconds`. The default of 50 seconds keeps within nagent's default wait for a tool's answer (60 seconds); a caller that can wait longer may give up to 600. The first 40 calls go without a pause, and from the 41st one call every 1.5 seconds (40 a minute; `conversations.history` and `conversations.replies` are Tier 3, 50+ a minute; §2.2). The time is the call's ctx deadline, and a 429 wait (§2.2) is cut at that deadline too.
+  - On hitting any bound, stop and add `incomplete: {"reason": "call_cap"|"message_cap"|"time_cap"|"rate_limited", "channels_unread": [...], "threads_unread": [{"channel","thread_ts"}, ...], "threads_unread_total": n}`. `threads_unread` lists the unread threads, newest `latest_reply` first, up to 50. The agent can read them with `read_thread`, or search again over fewer channels or a shorter period.
+  - Result: matching messages (newest first, `read_channel`'s shape plus `channel`; a thread reply carries `thread_ts`) and `scanned` (channels, threads and messages).
 - **`search_slack`** `{action_token, query, limit?, cursor?}`
   - `action_token` is 1–256 characters of `[A-Za-z0-9.]`. `query` is 1–500 characters.
   - `limit` is 1–20 (left out, Slack's default of 20), and `cursor` is wrapped and tied to the query (`query`), as with the other tools. Both were measured to take effect (M6: a `cursor` given to another query silently finds nothing, and 21 is silently lowered to 20). The `action_token` is not part of the tie, so a newer one continues the same search. `channel_types` is not accepted (measurement M3).
@@ -191,7 +197,13 @@ Channels are checked against `^[CGD][A-Z0-9]{2,20}$`, `ts` against `^\d{10}\.\d{
   - `invalid_action_token` is returned as `action_token_expired`, saying "an `action_token` stops working about 20–30 minutes after it is received; a new mention or DM is needed".
   - Result: a list of messages (`channel`, `ts`, `user`, `text` (tier-1 bound), `permalink`). A hit whose `channel` or `ts` has the wrong shape is left out.
 - **`list_channels`** `{limit?, cursor?}` → `users.conversations` (only the kinds permitted). Each element has `id`, `name`, `is_private`, `is_im`, `user` (the DM's other party). `limit` 1–200, default 100.
-- **`get_user`** `{user}` → `id`, `name`, `real_name`, `display_name`, `is_bot`, `tz`.
+- **`get_user`** `{user}` → `id`, `name`, `real_name`, `display_name`, `is_bot`, `deleted`, `tz`. Names are read from `profile` (the top-level `real_name` was empty for deleted people; measurement M8). Slackbot (`USLACKBOT`) is given `is_bot: true` (Slack does not set it; measurement M8).
+- **`find_user`** `{query, limit?}`
+  - `query` 1–100 characters, matched case-insensitively as a substring (after Unicode lowercasing) against the user name (`name`), the full name (`profile.real_name`) and the display name (`profile.display_name`), and against each one's normalized form (`profile.*_normalized`). The normalized form turned full-width Katakana into half-width (measurement M8; not "non-Latin characters removed" as Slack's documentation says), so matching both finds a name written in either width. Kanji and Latin spellings are not translated into each other. The description says to try the name in Latin letters, the given name or the display name when nothing is found.
+  - Reads `users.list` (`limit=200`) to its last page. Deleted people (`deleted`) are left out. Bots (`is_bot`, and Slackbot) stay, with `is_bot: true`.
+  - A list read to its end is kept in the server process for 10 minutes, and calls in that time match it without calling Slack: `users.list` is Tier 2 (about 20 a minute), and reading every page for each call would run into it.
+  - At most 25 pages (5,000 people) and 50 seconds are read. On hitting either, or when a 429 wait would pass the deadline, it matches what was read and adds `incomplete: {"reason": "page_cap"|"time_cap"|"rate_limited"}`. A list not read to its end is not kept.
+  - `limit` 1–50, default 10. Result: the matching people (`get_user`'s shape) in `name` order, up to `limit`, and `matched` (the number of matches, counting those past `limit`).
 - **`upload_file`** `{work_dir, path, channel, thread_ts?, title?, initial_comment?}`
   - `work_dir` is decided with `mcptool/workdir`'s `Resolve`; `path` is relative within it. The resolver is built with `workdir.New`, naming as protected places, via `pathguard.ServerDir`, the three directories searched for the settings file (§1.2) and the jsonl format's default state directory.
   - The file leaves the machine, so it is judged with `OutboundPath` (refusing the credential floor and the protected places). Paths leading outside, links and non-regular files are refused too. This closes the path by which instructions planted in Slack text could have the settings file (every profile's tokens) posted (independent verification finding 3).
@@ -423,6 +435,7 @@ Written means delivered. Standard input is not read. On SIGINT or SIGTERM, send 
 | slackapi | Against a fake Slack (`httptest`): 429 waits and counts, error sorting, body bound, reading the permission header | This document §2, Slack documentation, measurements M1 and M4 |
 | slackapi | The `watch` package does not import `slackapi.Writer` (checked with `go list -deps`) | Architecture §5.1 |
 | tools | The tool list per permission combination, argument shapes, the three-tier response bound, a cursor refused for another query, error codes matching the `get_usage` table, `tooltest.ProbeMatrix`, `SchemaContract` | This document §3, mcptool |
+| tools (search_joined, find_user) | A thread reply is found; a thread whose parent is before the range is not read; the `latest_reply` order and the early end (when it ends, no unread thread holds a newer match); the `user` filter and its combination with `query`; refusing neither `query` nor `user`; the pause from the 41st call (fake clock); a 429 wait cut at the `max_seconds` deadline; the order of `threads_unread` and its bound of 50. For `find_user`: matches in full width, half width and either case; deleted people left out; Slackbot as `is_bot`; the 10-minute keeping; a list not read to its end not kept; the 25-page bound | This document §3.4, measurements M3 and M8, Slack's documentation (tiers) |
 | tools (upload_file) | Refusing files in the settings directories, the state directory and the credential floor; refusing URLs other than `files.slack.com` and redirects; no token on the body upload | This document §3.4, pathguard |
 | wsclient | The handshake's `Sec-WebSocket-Accept` (RFC 6455 §1.3 example: `dGhlIHNhbXBsZSBub25jZQ==` → `s3pPLMBiTxaQ9kYGzzhZRbK+xOo=`), the frame examples (§5.7 "Hello": single, masked, fragmented, ping), 64-bit length, reserved bits, bounds, UTF-8 | RFC 6455 |
 | wsclient | Goroutines do not grow against a peer that fills the writer's queue (a server that does not read) | Knowledge |
@@ -440,7 +453,7 @@ No real workspace, channel or user IDs, and no tokens, go into test inputs.
 ### 8.2 Tests against real Slack (`make e2e`)
 
 - Run in a dedicated private channel. If the needed environment variables (`SLACK_BOT_MCP_E2E_CHANNEL`; the person's user token `SLACK_BOT_MCP_E2E_USER_TOKEN`; the bot and connection tokens as `SLACK_BOT_MCP_E2E_BOT_TOKEN` and `SLACK_BOT_MCP_E2E_APP_TOKEN`, or the profile holding them as `SLACK_BOT_MCP_E2E_PROFILE`) are missing, fail rather than skip. The person's token (user scopes `chat:write`, `reactions:write`, `im:write`) is used only to reply, react, mention and DM within the e2e, and to delete those. The binaries are `dist/slack-bot-mcp` (`mcp`, `watch --format jsonl`).
-- Tools: post, edit, delete, react, read, file, channel list, user.
+- Tools: post, edit, delete, react, read, file, channel list, user. `search_joined` finds a thread reply made with the person's token, and `user` narrows it to the person's posts. `find_user` returns the person's ID from part of their name.
 - Watch: replies, reactions, mentions and DMs arrive.
 - **The gap test:** stop the watch, add a reply and a reaction with the person's token, and start the watch 8 minutes after stopping it (past Slack's last resend at about 6 minutes, so only reading again can bring them; M2c-2). The reply and the reaction arrive by reading again (success criterion 3; reproducing measurement M2c).
 - Fixed traps: passing `channel_types=private_channel` is not an error and the bot's search finds nothing in private channels; 👍 arrives as `+1`. That replies carry no `action_token` is not pinned: the watch never puts one on a reply, so the product's output cannot show it, and seeing it would need a second Socket Mode connection, which splits the events (the record of measurement M3 only). If one is fixed, log "fixed; update the record" and pass. If one got worse, fail (knowledge "An upstream that silently ignores arguments").

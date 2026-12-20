@@ -1,6 +1,7 @@
 # Development plan: slack-bot-mcp
 
 > Status: Approved (2026-12-20, including the same day's revisions for los's `split_delivery` and, in Phase 2b, taking out the sleep check)
+> Revision (v0.2.0, awaiting approval): Phase 5 added (2026-12-20, at the user's request).
 > Requirements: [RFP](slack-bot-mcp-rfp.md)  Design: [architecture](architecture.md), [detailed design](design.md)
 
 Each phase gives what is built and its completion criteria. Implementation follows the detailed design. A finding that asks for behaviour outside the design goes to the user as a design change, and the code does not change until it is approved (ADR-029). This plan has no phase for work outside this product's repository (what los must decide was handed to the user as issue drafts).
@@ -58,6 +59,15 @@ First, measure whether `assistant.search.context`'s `limit` and `cursor` work (m
 **Completion criteria:**
 - `make e2e` passes.
 - Every step of the organization's release procedure (`make vuln`, signing and notarization, `make verify-release`, the tap, the umbrella update, `check-org.sh`) is done.
+
+## Phase 5: wider search and finding people (v0.2.0)
+
+Detailed design §3.4's `search_joined` (thread replies, the `user` filter, higher bounds cut by time), `find_user`, and how `get_user` reads names. Measurement M8 (`users.list`) is done (record `work/2026-12-20-users-list.md`). `make e2e` gains searching a thread reply, the `user` filter and `find_user`. README (English and Japanese), AGENTS.md, CHANGELOG. The independent verification before release (whether the implementation follows the detailed design: once, and once more on the fixed diff). Release by the organization's procedure.
+
+**Done when:**
+- The tests of detailed design §8.1's tools (search_joined, find_user) pass.
+- `make e2e` passes.
+- Every step of the organization's release procedure is done.
 
 ## How the phases relate
 
