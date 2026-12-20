@@ -249,3 +249,20 @@ func TestRealPath(t *testing.T) {
 		t.Error("inside")
 	}
 }
+
+// Where the system can say where an open file is and does not, the file is
+// refused rather than sent unchecked (design §3.4).
+func TestUploadFileRealPathFails(t *testing.T) {
+	if !canRealPath {
+		t.Skip("this system cannot say where an open file is")
+	}
+	u := newUpload(t)
+	c := u.open(t, true)
+	write(t, filepath.Join(u.work, "a.txt"), "ordinary")
+	whereOpen = func(*os.File) (string, bool) { return "", false }
+	defer func() { whereOpen = realPath }()
+	toolError(t, tooltest.Call(t, c, "upload_file", fmt.Sprintf(`{"work_dir":%q,"path":"a.txt","channel":"C0TEST01"}`, u.work)), toolerr.CodeInvalidArguments)
+	if n := u.f.count("files.getUploadURLExternal"); n != 0 {
+		t.Errorf("%d uploads begun", n)
+	}
+}

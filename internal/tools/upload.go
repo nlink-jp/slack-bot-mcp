@@ -105,7 +105,10 @@ func (h *handlers) readUpload(ctx context.Context, a uploadArgs) (string, []byte
 	}
 	// A folder on the way may have been swapped for a link after the
 	// checks: judge again where the opened file actually is.
-	if real, ok := realPath(f); ok {
+	if real, ok := whereOpen(f); !ok && canRealPath {
+		// The system can say, and did not: refuse rather than skip.
+		return "", nil, changed
+	} else if ok {
 		if !inside(dir, real) {
 			return "", nil, changed
 		}
@@ -126,6 +129,9 @@ func (h *handlers) readUpload(ctx context.Context, a uploadArgs) (string, []byte
 // betweenCheckAndOpen lets a test change the files between the checks on the
 // path and the opening.
 var betweenCheckAndOpen = func() {}
+
+// whereOpen is realPath; a test makes it fail.
+var whereOpen = realPath
 
 // inside reports whether the file real lies under the work directory dir,
 // both as the system names them (the case of a name may differ from how it
