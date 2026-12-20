@@ -1,11 +1,11 @@
 // probe is a throwaway measurement tool for the slack-bot-mcp design phase.
 // It is not part of the product. It never prints a token.
 //
-//	go run . call <output|read|app> <method> [key=value ...]
+//	go run . call <bot|app> <method> [key=value ...]
 //	go run . socket [-dur 10m] [-ack=true] [-reconnect=true] [-debug-reconnects] [-name A] [-log file.jsonl]
 //
 // Tokens come from ~/.config/sbm-probe/tokens.env (mode 0600):
-// OUTPUT_BOT_TOKEN, READ_BOT_TOKEN, READ_APP_TOKEN, CHANNEL.
+// BOT_TOKEN, APP_TOKEN, CHANNEL.
 package main
 
 import (
@@ -41,7 +41,7 @@ func main() {
 	switch os.Args[1] {
 	case "call":
 		if len(os.Args) < 4 {
-			fatal("usage: probe call <output|read|app> <method> [key=value ...]")
+			fatal("usage: probe call <bot|app> <method> [key=value ...]")
 		}
 		os.Exit(call(tok, os.Args[2], os.Args[3], os.Args[4:]))
 	case "socket":
@@ -87,14 +87,12 @@ func loadTokens() (map[string]string, error) {
 
 func tokenFor(tok map[string]string, who string) string {
 	switch who {
-	case "output":
-		return tok["OUTPUT_BOT_TOKEN"]
-	case "read":
-		return tok["READ_BOT_TOKEN"]
+	case "bot":
+		return tok["BOT_TOKEN"]
 	case "app":
-		return tok["READ_APP_TOKEN"]
+		return tok["APP_TOKEN"]
 	}
-	fatal("who must be output, read or app")
+	fatal("who must be bot or app")
 	return ""
 }
 
@@ -174,7 +172,7 @@ func socket(tok map[string]string, args []string) int {
 
 	deadline := time.Now().Add(*dur)
 	for time.Now().Before(deadline) {
-		wsURL, err := openConnection(tok["READ_APP_TOKEN"])
+		wsURL, err := openConnection(tok["APP_TOKEN"])
 		if err != nil {
 			note("apps.connections.open: " + err.Error())
 			return 1
