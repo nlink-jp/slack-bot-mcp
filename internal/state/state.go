@@ -25,6 +25,7 @@ const (
 	QueueFile     = "queue.jsonl"
 	ReactionsFile = "reactions.json"
 	SeqFile       = "seq.json"
+	OwnPostsFile  = "own_posts.json"
 )
 
 // keepBroken is how many set-aside copies of a file are kept.

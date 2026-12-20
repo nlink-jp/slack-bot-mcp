@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/nlink-jp/slack-bot-mcp/internal/catchup"
 	"github.com/nlink-jp/slack-bot-mcp/internal/config"
 	"github.com/nlink-jp/slack-bot-mcp/internal/events"
 	"github.com/nlink-jp/slack-bot-mcp/internal/sink/los"
@@ -113,5 +114,6 @@ func watchWith(ctx context.Context, args []string, s streams, env config.Env, ws
 		Sink:   sink,
 		Socket: sock,
 		Log:    logf,
+		Types:  catchup.Types(who.Scopes),
 	})
 }

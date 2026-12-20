@@ -23,6 +23,7 @@ import (
 const (
 	MaxWatched    = 2000
 	MaxBuffered   = 1000
+	OwnPostsAge   = 7 * 24 * time.Hour
 	Margin        = 120 * time.Second
 	AliveEvery    = 30 * time.Second
 	RetryFirst    = time.Minute
@@ -60,6 +61,22 @@ type Options struct {
 	// Retry is the wait before the n-th retry of a catchup (n from 1); the
 	// default is 1 min doubling to 10 min.
 	Retry func(n int) time.Duration
+	// Types is the kinds of conversation catchup reads for mentions and DMs
+	// (catchup.Types of the bot token's permissions); "" reads none.
+	Types string
+	// OwnPosts is the jsonl form: the watched posts are the bot's own posts
+	// (design §4.4), not los's.
+	OwnPosts bool
+}
+
+type ownPost struct {
+	Channel string    `json:"channel"`
+	TS      string    `json:"ts"`
+	Seen    time.Time `json:"seen"`
+}
+
+type ownPostsFile struct {
+	Posts []ownPost `json:"posts"`
 }
 
 type coverage struct {
@@ -72,6 +89,14 @@ type alive struct {
 
 type watchedFile struct {
 	Posts []events.Post `json:"posts"`
+}
+
+// held is a reply or reaction kept until los names the watched posts; alt is
+// what it is if its post is not watched (a mention or DM in a thread).
+type held struct {
+	n     events.Notice
+	alt   events.Notice
+	okAlt bool
 }
 
 // watcher is the watch's state. mu guards everything below it.
@@ -88,7 +113,7 @@ type watcher struct {
 	watched       map[events.Post]bool
 	watchedList   []events.Post
 	watchReceived bool
-	buffer        []events.Notice
+	buffer        []held
 	bufferDropped bool
 	keys          *events.Recent
 	connected     bool
@@ -97,6 +122,7 @@ type watcher struct {
 	full          bool
 	singles       []events.Post
 	replay        []events.Notice
+	own           []ownPost
 }
 
 // Run runs the watch until the sink's input ends or ctx ends, then closes the
@@ -161,9 +187,18 @@ func (w *watcher) load() {
 	if w.o.Dir.Read(state.CoverageFile, &c) {
 		w.uncovered = c.UncoveredSince
 	}
-	var wf watchedFile
-	if w.o.Dir.Read(state.WatchedFile, &wf) {
-		w.setWatched(wf.Posts)
+	if w.o.OwnPosts {
+		var of ownPostsFile
+		if w.o.Dir.Read(state.OwnPostsFile, &of) {
+			w.own = of.Posts
+		}
+		w.pruneOwn()
+		w.watchReceived = true
+	} else {
+		var wf watchedFile
+		if w.o.Dir.Read(state.WatchedFile, &wf) {
+			w.setWatched(wf.Posts)
+		}
 	}
 	var pairs map[string][]string
 	if w.o.Dir.Read(state.ReactionsFile, &pairs) {
@@ -207,6 +242,45 @@ func (w *watcher) taint(at time.Time) {
 	w.poke()
 }
 
+// pruneOwn drops the bot's own posts seen more than 7 days ago and the
+// oldest past 2,000, and makes the rest the watched posts (design §4.4).
+func (w *watcher) pruneOwn() {
+	floor := w.o.Now().Add(-OwnPostsAge)
+	kept := w.own[:0]
+	seen := map[events.Post]bool{}
+	for _, p := range w.own {
+		post := events.Post{Channel: p.Channel, TS: p.TS}
+		if p.Seen.Before(floor) || seen[post] || !events.ValidChannel(p.Channel) || !events.ValidTS(p.TS) {
+			continue
+		}
+		seen[post] = true
+		kept = append(kept, p)
+	}
+	sort.Slice(kept, func(i, j int) bool { return kept[i].TS > kept[j].TS })
+	if len(kept) > MaxWatched {
+		kept = kept[:MaxWatched]
+	}
+	w.own = kept
+	posts := make([]events.Post, len(kept))
+	for i, p := range kept {
+		posts[i] = events.Post{Channel: p.Channel, TS: p.TS}
+	}
+	w.setWatched(posts)
+	w.rep.Keep(w.watchedList)
+}
+
+// ownPost records a post of the bot's own as watched (the jsonl form); w.mu
+// is held. It reports whether the post is new.
+func (w *watcher) ownPost(p events.Post) bool {
+	if !w.o.OwnPosts || w.watched[p] {
+		return false
+	}
+	w.own = append(w.own, ownPost{Channel: p.Channel, TS: p.TS, Seen: w.o.Now()})
+	w.pruneOwn()
+	w.write(state.OwnPostsFile, ownPostsFile{w.own})
+	return w.watched[p]
+}
+
 func (w *watcher) setWatched(posts []events.Post) {
 	sort.Slice(posts, func(i, j int) bool { return posts[i].TS > posts[j].TS })
 	if len(posts) > MaxWatched {
@@ -235,9 +309,12 @@ func (w *watcher) onWatch(posts []events.Post) {
 	}
 	if !w.watchReceived {
 		w.watchReceived = true
-		for _, n := range w.buffer {
-			if w.watched[n.Post()] {
-				w.replay = append(w.replay, n)
+		for _, h := range w.buffer {
+			switch {
+			case w.watched[h.n.Post()]:
+				w.replay = append(w.replay, h.n)
+			case h.okAlt:
+				w.replay = append(w.replay, h.alt)
 			}
 		}
 		w.buffer = nil
@@ -285,18 +362,10 @@ func (h *handler) Event(e socketmode.Event) bool {
 		// It cannot be acknowledged; Slack sends it again elsewhere.
 		w.taint(r.At)
 	}
+	if r.Own != nil {
+		w.ownPost(*r.Own)
+	}
 	switch {
-	case r.Ok:
-		err := w.offer(r.Notice)
-		if errors.Is(err, state.ErrQueueFull) {
-			w.taint(r.At)
-			return false
-		}
-		if err != nil {
-			w.o.Log(fmt.Sprintf("watch: a notice could not be queued: %v", err))
-			w.taint(r.At)
-			return false
-		}
 	case r.Candidate && !w.watchReceived:
 		// Held until los says which posts are watched (design §4.1 step 7).
 		if len(w.buffer) >= MaxBuffered {
@@ -306,8 +375,23 @@ func (h *handler) Event(e socketmode.Event) bool {
 				w.o.Log(fmt.Sprintf("watch: more than %d replies and reactions came before los named the watched posts; the oldest were dropped and catchup reads them back", MaxBuffered))
 			}
 		}
-		w.buffer = append(w.buffer, r.Notice)
+		w.buffer = append(w.buffer, held{r.Notice, r.Alt, r.OkAlt})
 		w.taint(r.At)
+	case r.Ok || r.OkAlt:
+		n := r.Notice
+		if !r.Ok {
+			n = r.Alt
+		}
+		err := w.offer(n)
+		if errors.Is(err, state.ErrQueueFull) {
+			w.taint(r.At)
+			return false
+		}
+		if err != nil {
+			w.o.Log(fmt.Sprintf("watch: a notice could not be queued: %v", err))
+			w.taint(r.At)
+			return false
+		}
 	}
 	w.sorter.Seen(r.EventID)
 	return true
@@ -494,7 +578,11 @@ func (w *watcher) runJobs(ctx context.Context, reader *catchup.Reader) bool {
 				from.UTC().Format(time.RFC3339), floor.UTC().Format(time.RFC3339)))
 			from = floor
 		}
-		if err := reader.Posts(ctx, posts, from); err != nil {
+		err := reader.Posts(ctx, posts, from)
+		if err == nil {
+			err = w.conversations(ctx, reader, posts, from)
+		}
+		if err != nil {
 			w.mu.Lock()
 			w.full = true
 			w.mu.Unlock()
@@ -510,6 +598,36 @@ func (w *watcher) runJobs(ctx context.Context, reader *catchup.Reader) bool {
 	}
 	w.write(state.ReactionsFile, w.rep.Snapshot())
 	return true
+}
+
+// conversations reads back mentions and DMs (design §4.5 step 2) and, in the
+// jsonl form, the bot's own posts it finds, which it then reads back too.
+func (w *watcher) conversations(ctx context.Context, reader *catchup.Reader, posts []events.Post, from time.Time) error {
+	read := make(map[events.Post]bool, len(posts))
+	for _, p := range posts {
+		read[p] = true
+	}
+	var found []events.Post
+	var own func(events.Post)
+	if w.o.OwnPosts {
+		own = func(p events.Post) { found = append(found, p) }
+	}
+	if err := reader.Conversations(ctx, from, w.o.Types, func(p events.Post) bool { return read[p] }, own); err != nil {
+		return err
+	}
+	for _, p := range found {
+		w.mu.Lock()
+		added := w.ownPost(p)
+		w.mu.Unlock()
+		if !added || read[p] {
+			continue
+		}
+		read[p] = true
+		if err := reader.Post(ctx, p, from); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 var catchupReasons = []string{"auth", "unreachable", "rate_limited", "bad_response"}

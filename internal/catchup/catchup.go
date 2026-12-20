@@ -1,6 +1,7 @@
 // Package catchup reads back what the connection may have missed (design
 // §4.5): for a watched post, the replies after a time and the reactions not
-// yet reported, at no more than 40 Web API calls a minute.
+// yet reported; in the bot's channels and DMs, the mentions of the bot and
+// the DMs to it; at no more than 40 Web API calls a minute.
 package catchup
 
 import (
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,7 +28,30 @@ const (
 	MaxDepth         = 7 * 24 * time.Hour
 	MaxPairsPerPost  = 1000
 	repliesPageLimit = 200
+	historyPageLimit = 200
+	convsPageLimit   = 200
 )
+
+// Types is the kinds of conversation users.conversations may list and
+// conversations.history may read with these permissions (design §4.5 step 2):
+// a kind needs both its read and its history permission.
+func Types(scopes []string) string {
+	has := map[string]bool{}
+	for _, s := range scopes {
+		has[s] = true
+	}
+	var out []string
+	for _, k := range []struct{ kind, read, history string }{
+		{"public_channel", "channels:read", "channels:history"},
+		{"private_channel", "groups:read", "groups:history"},
+		{"im", "im:read", "im:history"},
+	} {
+		if has[k.read] && has[k.history] {
+			out = append(out, k.kind)
+		}
+	}
+	return strings.Join(out, ",")
+}
 
 // Options are a reader's.
 type Options struct {
@@ -162,6 +187,185 @@ func (r *Reader) replies(ctx context.Context, p events.Post, oldest time.Time) e
 				continue
 			}
 			if err := r.o.Emit(ctx, n); err != nil {
+				return err
+			}
+		}
+		if !page.HasMore || page.Meta.NextCursor == "" {
+			return nil
+		}
+		if page.Meta.NextCursor == cursor {
+			return &slackapi.Error{Kind: slackapi.KindBadResponse, Slack: "repeated_cursor"}
+		}
+		cursor = page.Meta.NextCursor
+	}
+}
+
+// Conversations is design §4.5 step 2: in each channel and DM the bot is in
+// (of the kinds types names), the posts since start that mention the bot,
+// the DMs to it, and the replies since start that do, in threads skip does
+// not name (the watched posts' threads were read in step 1). own, when not
+// nil, is given the bot's own posts it finds (the jsonl form); the caller
+// reads those back. A conversation that cannot be read is skipped and
+// logged; any other error stops the run.
+func (r *Reader) Conversations(ctx context.Context, start time.Time, types string, skip func(events.Post) bool, own func(events.Post)) error {
+	if types == "" {
+		return nil
+	}
+	type conv struct {
+		ID   string `json:"id"`
+		IsIM bool   `json:"is_im"`
+	}
+	var convs []conv
+	cursor := ""
+	for {
+		args := slackapi.Args{"types": types, "limit": convsPageLimit, "exclude_archived": true}
+		if cursor != "" {
+			args["cursor"] = cursor
+		}
+		resp, err := r.call(ctx, slackapi.UsersConversations, args)
+		if err != nil {
+			return err
+		}
+		var page struct {
+			Channels []conv `json:"channels"`
+			Meta     struct {
+				NextCursor string `json:"next_cursor"`
+			} `json:"response_metadata"`
+		}
+		if err := resp.Decode(&page); err != nil {
+			return err
+		}
+		convs = append(convs, page.Channels...)
+		if page.Meta.NextCursor == "" {
+			break
+		}
+		if page.Meta.NextCursor == cursor {
+			return &slackapi.Error{Kind: slackapi.KindBadResponse, Slack: "repeated_cursor"}
+		}
+		cursor = page.Meta.NextCursor
+	}
+	for _, c := range convs {
+		if !events.ValidChannel(c.ID) {
+			continue
+		}
+		err := r.conversation(ctx, c.ID, c.IsIM, start, skip, own)
+		if gone(err) {
+			r.o.Log(fmt.Sprintf("catchup: %s cannot be read (%v); skipped", c.ID, err))
+			continue
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func never(events.Post) bool { return false }
+
+// talk reports one message read back: a mention or DM, or the bot's own post.
+func (r *Reader) talk(ctx context.Context, m events.Message, channel string, im bool, own func(events.Post)) error {
+	if m.Channel == "" {
+		m.Channel = channel
+	}
+	if r.o.Bot.Own(m.User, m.BotID) {
+		if own != nil && events.ValidTS(m.TS) {
+			own(events.Post{Channel: channel, TS: m.TS})
+		}
+		return nil
+	}
+	s := r.o.Bot.Sort(m, channel, im, false, never)
+	if !s.Ok {
+		return nil
+	}
+	return r.o.Emit(ctx, s.Notice)
+}
+
+func (r *Reader) conversation(ctx context.Context, channel string, im bool, start time.Time, skip func(events.Post) bool, own func(events.Post)) error {
+	oldest := events.TSOf(start)
+	cursor := ""
+	var threads []string
+	for {
+		args := slackapi.Args{"channel": channel, "limit": historyPageLimit, "oldest": oldest}
+		if cursor != "" {
+			args["cursor"] = cursor
+		}
+		resp, err := r.call(ctx, slackapi.ConversationsHistory, args)
+		if err != nil {
+			return err
+		}
+		var page struct {
+			Messages []events.Message `json:"messages"`
+			HasMore  bool             `json:"has_more"`
+			Meta     struct {
+				NextCursor string `json:"next_cursor"`
+			} `json:"response_metadata"`
+		}
+		if err := resp.Decode(&page); err != nil {
+			return err
+		}
+		for _, m := range page.Messages {
+			if err := r.talk(ctx, m, channel, im, own); err != nil {
+				return err
+			}
+			if m.ThreadTS == m.TS && events.ValidTS(m.TS) && !skip(events.Post{Channel: channel, TS: m.TS}) {
+				if at, ok := events.TSTime(m.LatestReply); ok && at.After(start) {
+					threads = append(threads, m.TS)
+				}
+			}
+		}
+		if !page.HasMore || page.Meta.NextCursor == "" {
+			break
+		}
+		if page.Meta.NextCursor == cursor {
+			return &slackapi.Error{Kind: slackapi.KindBadResponse, Slack: "repeated_cursor"}
+		}
+		cursor = page.Meta.NextCursor
+	}
+	// conversations.history returns only parents; replies since start that
+	// mention the bot are read from their threads. A thread whose parent is
+	// older than start is not listed by history, so a parent older than the
+	// range with a new reply is read only when it is watched (step 1).
+	for _, ts := range threads {
+		if err := r.thread(ctx, channel, ts, im, start, own); err != nil {
+			if gone(err) {
+				continue
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Reader) thread(ctx context.Context, channel, ts string, im bool, start time.Time, own func(events.Post)) error {
+	cursor := ""
+	for {
+		args := slackapi.Args{"channel": channel, "ts": ts, "limit": repliesPageLimit, "oldest": events.TSOf(start)}
+		if cursor != "" {
+			args["cursor"] = cursor
+		}
+		resp, err := r.call(ctx, slackapi.ConversationsReplies, args)
+		if err != nil {
+			return err
+		}
+		var page struct {
+			Messages []events.Message `json:"messages"`
+			HasMore  bool             `json:"has_more"`
+			Meta     struct {
+				NextCursor string `json:"next_cursor"`
+			} `json:"response_metadata"`
+		}
+		if err := resp.Decode(&page); err != nil {
+			return err
+		}
+		for _, m := range page.Messages {
+			// The parent heads every page and was read with the history.
+			if m.TS == ts {
+				continue
+			}
+			if at, _ := events.TSTime(m.TS); !at.After(start) {
+				continue
+			}
+			if err := r.talk(ctx, m, channel, im, own); err != nil {
 				return err
 			}
 		}

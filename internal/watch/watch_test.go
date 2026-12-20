@@ -61,6 +61,8 @@ type slack struct {
 	opens     int
 	gets      int // reactions.get calls: one per post read back
 	peers     chan *peer
+	convs     []map[string]any            // users.conversations
+	history   map[string][]map[string]any // channel → parents
 }
 
 type peer struct {
@@ -103,6 +105,16 @@ func (s *slack) serve(w http.ResponseWriter, r *http.Request) {
 		for _, rts := range s.replies[ts] {
 			if rts > oldest {
 				msgs = append(msgs, map[string]any{"type": "message", "user": human, "ts": rts, "thread_ts": ts, "text": "reply " + rts})
+			}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "messages": msgs, "has_more": false})
+	case "users.conversations":
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "channels": s.convs})
+	case "conversations.history":
+		var msgs []map[string]any
+		for _, m := range s.history[q.Get("channel")] {
+			if m["ts"].(string) > q.Get("oldest") {
+				msgs = append(msgs, m)
 			}
 		}
 		json.NewEncoder(w).Encode(map[string]any{"ok": true, "messages": msgs, "has_more": false})
@@ -456,8 +468,8 @@ func TestHeldUntilTheFirstWatch(t *testing.T) {
 	})
 }
 
-// RFP success criterion 3, the sleep form: the connection dies while the
-// process lives (no answer to pings), the wall clock jumps 10 minutes; the
+// RFP success criterion 3: the connection dies while the process lives (the
+// network silently drops; no answer to pings), the wall clock jumps 10 minutes; the
 // last-alive time stays before the death and the reply made meanwhile comes
 // back through catchup.
 func TestConnectionDiesWhileAlive(t *testing.T) {
@@ -605,5 +617,148 @@ func TestWatchedBoundAndBrokenState(t *testing.T) {
 	eventually(t, "the bound logged", func() bool { return r.logged("5 watched posts past 2000") })
 	if !r.logged("set aside") {
 		t.Error("the broken file was not logged")
+	}
+}
+
+const dmCh = "D0TESTDM"
+
+func mentionEvent(kind, ts, thread string) string {
+	th := ""
+	if thread != "" {
+		th = fmt.Sprintf(`,"thread_ts":%q`, thread)
+	}
+	return fmt.Sprintf(`{"type":%q,"channel":%q,"user":%q,"text":"<@%s> hi","ts":%q%s,"action_token":"1.2.abc"}`, kind, ch, human, botU, ts, th)
+}
+
+// Mentions and DMs go out at once, even before the first watch; one in a
+// thread waits for the watch, then goes out as a reply or a mention; the
+// message and app_mention events of one post make one notice (design §4.1,
+// §4.2).
+func TestMentionsAndDMs(t *testing.T) {
+	clk := &clock{t: base}
+	sl := newSlack(t)
+	post := tsAt(base.Add(-time.Hour))
+	other := tsAt(base.Add(-2 * time.Hour))
+	r := start(t, sl, filepath.Join(t.TempDir(), "s"), clk, nil)
+	p := sl.peer()
+
+	m1 := tsAt(base.Add(time.Second))
+	p.send(base, mentionEvent("message", m1, ""))
+	id := p.send(base, mentionEvent("app_mention", m1, ""))
+	if !p.acked(t, id) {
+		t.Fatal("not acknowledged")
+	}
+	dm := tsAt(base.Add(2 * time.Second))
+	id = p.send(base, fmt.Sprintf(`{"type":"message","channel":%q,"channel_type":"im","user":%q,"text":"hello","ts":%q}`, dmCh, human, dm))
+	if !p.acked(t, id) {
+		t.Fatal("not acknowledged")
+	}
+	eventually(t, "the mention and the DM before any watch", func() bool {
+		return r.sink.has(replyKey(m1)) && r.sink.has("msg:"+dmCh+":"+dm)
+	})
+	inWatched := tsAt(base.Add(3 * time.Second))
+	inOther := tsAt(base.Add(4 * time.Second))
+	p.acked(t, p.send(base, mentionEvent("app_mention", inWatched, post)))
+	p.acked(t, p.send(base, mentionEvent("app_mention", inOther, other)))
+	if r.sink.has(replyKey(inWatched)) || r.sink.has(replyKey(inOther)) {
+		t.Fatal("thread posts went out before the watch")
+	}
+	r.sink.watches <- []events.Post{{Channel: ch, TS: post}}
+	eventually(t, "the held thread posts", func() bool { return r.sink.has(replyKey(inWatched)) && r.sink.has(replyKey(inOther)) })
+	r.sink.mu.Lock()
+	defer r.sink.mu.Unlock()
+	kinds := map[string]events.Kind{}
+	count := map[string]int{}
+	for _, n := range r.sink.got {
+		kinds[n.TS] = n.Kind
+		count[n.TS]++
+	}
+	if kinds[m1] != events.Mention || kinds[dm] != events.DM || kinds[inWatched] != events.Reply || kinds[inOther] != events.Mention || count[m1] != 1 {
+		t.Errorf("kinds %v counts %v", kinds, count)
+	}
+}
+
+// Catchup reads the DMs and the channel posts that mention the bot made while
+// the watch was stopped (design §4.5 step 2).
+func TestMentionsReadBack(t *testing.T) {
+	clk := &clock{t: base}
+	sl := newSlack(t)
+	sl.convs = []map[string]any{{"id": ch}, {"id": dmCh, "is_im": true}}
+	path := filepath.Join(t.TempDir(), "s")
+	types := func(o *Options) { o.Types = "private_channel,im" }
+	r := start(t, sl, path, clk, types)
+	sl.peer()
+	r.sink.watches <- []events.Post{}
+	eventually(t, "the alive time", func() bool {
+		_, err := os.Stat(filepath.Join(path, state.AliveFile))
+		return err == nil
+	})
+	r.end()
+
+	clk.Add(20 * time.Minute)
+	dm := tsAt(clk.Now().Add(-5 * time.Minute))
+	mention := tsAt(clk.Now().Add(-4 * time.Minute))
+	sl.mu.Lock()
+	sl.history = map[string][]map[string]any{
+		dmCh: {{"type": "message", "user": human, "ts": dm, "text": "while stopped"}},
+		ch:   {{"type": "message", "user": human, "ts": mention, "text": "<@" + botU + "> while stopped"}, {"type": "message", "user": human, "ts": tsAt(clk.Now().Add(-3 * time.Minute)), "text": "no mention"}},
+	}
+	sl.mu.Unlock()
+	r = start(t, sl, path, clk, types)
+	sl.peer()
+	r.sink.watches <- []events.Post{}
+	eventually(t, "the DM and the mention read back", func() bool {
+		return r.sink.has("msg:"+dmCh+":"+dm) && r.sink.has(replyKey(mention))
+	})
+	if n := len(r.sink.keys()); n != 2 {
+		t.Errorf("got %v", r.sink.keys())
+	}
+}
+
+// The jsonl form watches the bot's own posts: seen live, kept across a
+// restart, and found by catchup while stopped (design §4.4, §4.5 step 2).
+func TestOwnPosts(t *testing.T) {
+	clk := &clock{t: base}
+	sl := newSlack(t)
+	sl.convs = []map[string]any{{"id": ch}}
+	path := filepath.Join(t.TempDir(), "s")
+	jsonl := func(o *Options) { o.OwnPosts = true; o.Types = "private_channel" }
+	r := start(t, sl, path, clk, jsonl)
+	p := sl.peer()
+	own := tsAt(base.Add(time.Second))
+	p.acked(t, p.send(base, fmt.Sprintf(`{"type":"message","channel":%q,"user":%q,"bot_id":%q,"text":"mine","ts":%q}`, ch, botU, botB, own)))
+	live := tsAt(base.Add(2 * time.Second))
+	p.acked(t, p.send(base, replyEvent(own, live)))
+	eventually(t, "the reply to the bot's own post, with no watch from los", func() bool { return r.sink.has(replyKey(live)) })
+	r.end()
+
+	// Stopped: the bot posts (through the MCP server) and someone replies.
+	clk.Add(20 * time.Minute)
+	later := tsAt(clk.Now().Add(-10 * time.Minute))
+	reply := tsAt(clk.Now().Add(-9 * time.Minute))
+	again := tsAt(clk.Now().Add(-8 * time.Minute))
+	sl.mu.Lock()
+	sl.history = map[string][]map[string]any{ch: {{"type": "message", "user": botU, "bot_id": botB, "ts": later, "text": "while stopped"}}}
+	sl.mu.Unlock()
+	sl.addReply(later, reply)
+	sl.addReply(own, again)
+	r = start(t, sl, path, clk, jsonl)
+	sl.peer()
+	eventually(t, "replies to both own posts read back", func() bool { return r.sink.has(replyKey(reply)) && r.sink.has(replyKey(again)) })
+	r.end()
+	b, err := os.ReadFile(filepath.Join(path, state.OwnPostsFile))
+	if err != nil || !strings.Contains(string(b), own) || !strings.Contains(string(b), later) {
+		t.Errorf("own_posts.json: %s %v", b, err)
+	}
+
+	// Seven days on, the posts are no longer watched.
+	clk.Add(8 * 24 * time.Hour)
+	r = start(t, sl, path, clk, jsonl)
+	p = sl.peer()
+	gone := tsAt(clk.Now())
+	p.acked(t, p.send(clk.Now(), replyEvent(own, gone)))
+	time.Sleep(100 * time.Millisecond)
+	if r.sink.has(replyKey(gone)) {
+		t.Error("a reply to a post seen more than 7 days ago was reported")
 	}
 }
