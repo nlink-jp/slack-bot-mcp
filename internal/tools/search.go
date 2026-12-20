@@ -1,0 +1,242 @@
+package tools
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/nlink-jp/mcptool"
+
+	"github.com/nlink-jp/slack-bot-mcp/internal/slackapi"
+	"github.com/nlink-jp/slack-bot-mcp/internal/toolerr"
+)
+
+// search_joined's bounds (design §3.4).
+const (
+	MaxQueryJoined    = 200
+	MaxSearchChannels = 20
+	MaxSearchCalls    = 40
+	MaxSearchMessages = 5000
+	searchPage        = 200
+)
+
+type joinedArgs struct {
+	Query    string   `json:"query"`
+	Channels []string `json:"channels"`
+	Days     *int     `json:"days"`
+	Limit    *int     `json:"limit"`
+}
+
+type foundMessage struct {
+	Channel string `json:"channel"`
+	message
+}
+
+type incomplete struct {
+	Reason         string   `json:"reason"`
+	ChannelsUnread []string `json:"channels_unread"`
+}
+
+type scanned struct {
+	Channels int `json:"channels"`
+	Messages int `json:"messages"`
+}
+
+type joinedResult struct {
+	Messages        []foundMessage `json:"messages"`
+	Scanned         scanned        `json:"scanned"`
+	Incomplete      *incomplete    `json:"incomplete,omitempty"`
+	Omitted         int            `json:"omitted,omitempty"`
+	Note            string         `json:"note,omitempty"`
+	TruncatedFields []string       `json:"truncated_fields,omitempty"`
+}
+
+// errCap stops a search at one of its bounds.
+type errCap struct{ reason string }
+
+func (e errCap) Error() string { return e.reason }
+
+// searchJoined reads the history of the bot's channels for a text (design
+// §3.4): at most 40 calls and 5,000 messages, and what it could not read is
+// named.
+func (h *handlers) searchJoined(ctx context.Context, a joinedArgs) (any, error) {
+	if n := utf8.RuneCountInString(a.Query); n < 1 || n > MaxQueryJoined {
+		return nil, invalid("query", "query is 1 to %d characters", MaxQueryJoined)
+	}
+	if len(a.Channels) > MaxSearchChannels {
+		return nil, invalid("channels", "channels names at most %d", MaxSearchChannels)
+	}
+	for _, c := range a.Channels {
+		if err := checkChannel("channels", c); err != nil {
+			return nil, err
+		}
+	}
+	days, err := checkRange("days", a.Days, 1, 30, 7)
+	if err != nil {
+		return nil, err
+	}
+	limit, err := checkRange("limit", a.Limit, 1, 100, 20)
+	if err != nil {
+		return nil, err
+	}
+	calls, read := 0, 0
+	call := func(m slackapi.Method, args slackapi.Args) (*slackapi.Response, error) {
+		if calls >= MaxSearchCalls {
+			return nil, errCap{"call_cap"}
+		}
+		calls++
+		resp, err := h.slack.Read.Call(ctx, m, args)
+		var se *slackapi.Error
+		if errors.As(err, &se) && se.Kind == slackapi.KindRateLimited {
+			return nil, errCap{"rate_limited"}
+		}
+		return resp, err
+	}
+
+	named := len(a.Channels) > 0
+	channels := a.Channels
+	var stop *errCap
+	if !named {
+		var err error
+		channels, err = h.joinedChannels(call)
+		var ec errCap
+		if errors.As(err, &ec) {
+			return joinedResult{Messages: []foundMessage{}, Incomplete: &incomplete{Reason: ec.reason, ChannelsUnread: []string{}}}, nil
+		}
+		if err != nil {
+			return nil, toolerr.FromSlack(err)
+		}
+	}
+	oldest := fmt.Sprintf("%d.000000", time.Now().Add(-time.Duration(days)*24*time.Hour).Unix())
+	want := strings.ToLower(a.Query)
+	t := truncations{}
+	out := joinedResult{Messages: []foundMessage{}}
+	var unread []string
+	for i, ch := range channels {
+		if stop != nil {
+			unread = append(unread, channels[i:]...)
+			break
+		}
+		found, done := 0, false
+		cursor := ""
+		for !done && found < limit {
+			if read >= MaxSearchMessages {
+				stop = &errCap{"message_cap"}
+				break
+			}
+			args := slackapi.Args{"channel": ch, "limit": min(searchPage, MaxSearchMessages-read), "oldest": oldest}
+			setIf(args, "cursor", cursor)
+			resp, err := call(slackapi.ConversationsHistory, args)
+			var ec errCap
+			if errors.As(err, &ec) {
+				stop = &ec
+				break
+			}
+			if err != nil {
+				var se *slackapi.Error
+				if !named && errors.As(err, &se) && (se.Kind == slackapi.KindNotInChannel || se.Kind == slackapi.KindMissingScope) {
+					done = true // a channel listed a moment ago and gone, or a kind not readable
+					continue
+				}
+				return nil, toolerr.FromSlack(err)
+			}
+			var hist history
+			if err := resp.Decode(&hist); err != nil {
+				return nil, toolerr.FromSlack(err)
+			}
+			for _, m := range hist.Messages {
+				read++
+				if found < limit && strings.Contains(strings.ToLower(m.Text), want) {
+					out.Messages = append(out.Messages, foundMessage{Channel: ch, message: toMessage(m, t)})
+					found++
+				}
+			}
+			cursor = hist.Meta.NextCursor
+			done = cursor == ""
+		}
+		if stop != nil && !done && found < limit {
+			// Stopped inside this channel: it was not read to the end.
+			unread = append(unread, ch)
+		} else {
+			out.Scanned.Channels++
+		}
+	}
+	out.Scanned.Messages = read
+	if stop != nil {
+		if unread == nil {
+			unread = []string{}
+		}
+		out.Incomplete = &incomplete{Reason: stop.reason, ChannelsUnread: unread}
+	}
+	sort.SliceStable(out.Messages, func(i, j int) bool { return out.Messages[i].TS > out.Messages[j].TS })
+	if len(out.Messages) > limit {
+		out.Messages = out.Messages[:limit]
+	}
+	truncated := false
+	for _, m := range out.Messages {
+		truncated = truncated || m.TextTruncated
+	}
+	if truncated {
+		out.Note = truncatedNote
+	}
+	out.TruncatedFields = t.list()
+	if tooLarge(out) {
+		out.Note = "the result was too large, so the oldest matches were left out: search again with a lower limit"
+		dropped, err := fitList(&out, &out.Messages)
+		if err != nil {
+			return nil, mcptool.NewError(toolerr.CodeResponseTooLarge, "even one message does not fit in a result; read it with read_thread's message_ts")
+		}
+		out.Omitted = dropped
+	}
+	return out, nil
+}
+
+// joinedChannels lists the channels and DMs the bot is in, of the kinds it
+// may both list and read.
+func (h *handlers) joinedChannels(call func(slackapi.Method, slackapi.Args) (*slackapi.Response, error)) ([]string, error) {
+	var kinds []string
+	for _, k := range []struct{ kind, read, history string }{
+		{"public_channel", "channels:read", "channels:history"},
+		{"private_channel", "groups:read", "groups:history"},
+		{"im", "im:read", "im:history"},
+	} {
+		if h.scopes[k.read] && h.scopes[k.history] {
+			kinds = append(kinds, k.kind)
+		}
+	}
+	if len(kinds) == 0 {
+		return nil, nil
+	}
+	var out []string
+	cursor := ""
+	for {
+		args := slackapi.Args{"types": strings.Join(kinds, ","), "limit": 200, "exclude_archived": true}
+		setIf(args, "cursor", cursor)
+		resp, err := call(slackapi.UsersConversations, args)
+		if err != nil {
+			return nil, err
+		}
+		var raw struct {
+			Channels []channel `json:"channels"`
+			Meta     struct {
+				NextCursor string `json:"next_cursor"`
+			} `json:"response_metadata"`
+		}
+		if err := resp.Decode(&raw); err != nil {
+			return nil, err
+		}
+		for _, c := range raw.Channels {
+			if channelID.MatchString(c.ID) {
+				out = append(out, c.ID)
+			}
+		}
+		if raw.Meta.NextCursor == "" || raw.Meta.NextCursor == cursor {
+			return out, nil
+		}
+		cursor = raw.Meta.NextCursor
+	}
+}

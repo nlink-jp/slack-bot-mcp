@@ -23,6 +23,15 @@ const (
 	CodeUnreachable      = "unreachable"
 	CodeBadResponse      = "bad_response"
 	CodeResponseTooLarge = "response_too_large"
+	CodeActionTokenGone  = "action_token_expired"
+	CodeFileTooLarge     = "file_too_large"
+	// The work directory's codes, as mcptool/workdir gives them (a test in
+	// tools holds them equal).
+	CodeWorkDirRequired    = "work_dir_required"
+	CodeWorkDirInvalid     = "work_dir_invalid"
+	CodeWorkDirNotFound    = "work_dir_not_found"
+	CodeWorkDirNotWritable = "work_dir_not_writable"
+	CodeWorkDirDenied      = "work_dir_denied"
 )
 
 // CodeDoc documents one code.
@@ -44,6 +53,13 @@ var Codes = []CodeDoc{
 	{CodeUnreachable, "Slack could not be reached, or did not answer in time", "try again later", "yes"},
 	{CodeBadResponse, "Slack's answer was not a Web API result (an outage page, a cut-off body)", "try again later; report it if it goes on", "no"},
 	{CodeResponseTooLarge, "even one message does not fit in a result", "read that message with read_thread's message_ts and text_offset", "no"},
+	{CodeActionTokenGone, "search_slack's action_token is not valid: it stops working about 20 to 30 minutes after the mention or DM that carried it, and works only for this app", "search with the action_token of a newer mention or DM; there is no other way to get one", "no"},
+	{CodeFileTooLarge, "upload_file's file is larger than 50 MiB", "send a smaller file", "no"},
+	{CodeWorkDirRequired, "upload_file was given no work_dir and the runtime named none", "give work_dir, the absolute path of the directory the file is in", "no"},
+	{CodeWorkDirInvalid, "work_dir is not an absolute path to a directory", "give an absolute path", "no"},
+	{CodeWorkDirNotFound, "work_dir does not exist", "give a directory that exists", "no"},
+	{CodeWorkDirNotWritable, "work_dir is not a directory this server may use", "give your session or working directory", "no"},
+	{CodeWorkDirDenied, "work_dir, or the file named by path, is a place whose files may not leave this machine (credentials, this server's settings and state, agent control files); details.reason names the rule", "send a file from your own work directory; do not move protected files there", "no"},
 	{CodeInternalError, "the server failed in a way nothing classified", "report it", "no"},
 }
 

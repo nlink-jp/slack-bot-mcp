@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nlink-jp/mcp/client"
 	"github.com/nlink-jp/mcptool"
@@ -30,6 +32,9 @@ type fakeSlack struct {
 	mu      sync.Mutex
 	calls   []call
 	answers map[string]func(args map[string]any) string
+	// status maps an answer to the HTTP status it is sent with (429 with
+	// Retry-After 1).
+	status map[string]int
 }
 
 type call struct {
@@ -59,7 +64,17 @@ func (f *fakeSlack) serve(t *testing.T) *httptest.Server {
 			io.WriteString(w, `{"ok":false,"error":"unknown_method"}`)
 			return
 		}
-		io.WriteString(w, h(args))
+		body = []byte(h(args))
+		f.mu.Lock()
+		code, ok := f.status[string(body)]
+		f.mu.Unlock()
+		if ok {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(code)
+			io.WriteString(w, `{"ok":false,"error":"ratelimited"}`)
+			return
+		}
+		w.Write(body)
 	}))
 	t.Cleanup(srv.Close)
 	return srv
@@ -91,14 +106,24 @@ func (f *fakeSlack) count(method string) int {
 }
 
 func open(t *testing.T, f *fakeSlack, scopes []string) *client.Client {
+	return openWith(t, f, scopes, nil)
+}
+
+// openWith opens a server whose Slack set may change before it starts. Rate
+// limits are not waited for.
+func openWith(t *testing.T, f *fakeSlack, scopes []string, set func(*Slack)) *client.Client {
 	srv := f.serve(t)
-	opts := slackapi.Options{BaseURL: srv.URL}
+	opts := slackapi.Options{BaseURL: srv.URL, Sleep: func(context.Context, time.Duration) error { return nil }}
 	return tooltest.Open(t, func(t testing.TB) *mcptool.Server {
 		s, err := mcptool.New(mcptool.Info{Name: "slack-bot-mcp", Version: "test", Instructions: Instructions}, mcptool.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := Register(s, Slack{Read: slackapi.NewReader(token, opts), Write: writer.New(token, opts)}, scopes); err != nil {
+		sl := Slack{Read: slackapi.NewReader(token, opts), Write: writer.New(token, opts)}
+		if set != nil {
+			set(&sl)
+		}
+		if err := Register(s, sl, scopes); err != nil {
 			t.Fatal(err)
 		}
 		return s
@@ -135,12 +160,13 @@ func TestToolsByPermission(t *testing.T) {
 		scopes []string
 		want   []string
 	}{
-		{all, []string{"post_message", "update_message", "delete_message", "add_reaction", "read_channel", "read_thread", "list_channels", "get_user", "get_usage"}},
+		{all, []string{"post_message", "update_message", "delete_message", "add_reaction", "read_channel", "read_thread", "search_joined", "list_channels", "get_user", "upload_file", "get_usage"}},
 		{nil, []string{"get_usage"}},
 		{[]string{"chat:write"}, []string{"post_message", "update_message", "delete_message", "get_usage"}},
 		{[]string{"im:history"}, []string{"read_channel", "read_thread", "get_usage"}},
 		{[]string{"groups:read", "users:read"}, []string{"list_channels", "get_user", "get_usage"}},
-		{[]string{"reactions:write", "files:write"}, []string{"add_reaction", "get_usage"}},
+		{[]string{"reactions:write", "files:write"}, []string{"add_reaction", "upload_file", "get_usage"}},
+		{[]string{"channels:history", "channels:read"}, []string{"read_channel", "read_thread", "search_joined", "list_channels", "get_usage"}},
 	} {
 		if got := Names(c.scopes); !slices.Equal(got, c.want) {
 			t.Errorf("%v: %v, want %v", c.scopes, got, c.want)

@@ -40,10 +40,10 @@ func runMCP(args []string, s streams, env config.Env) error {
 	if err != nil {
 		return err
 	}
-	return serveMCP(context.Background(), tok, slackapi.Options{}, s)
+	return serveMCP(context.Background(), tok, slackapi.Options{}, config.Protected(env), s)
 }
 
-func serveMCP(ctx context.Context, tok config.Tokens, opts slackapi.Options, s streams) error {
+func serveMCP(ctx context.Context, tok config.Tokens, opts slackapi.Options, protected []string, s streams) error {
 	read := slackapi.NewReader(tok.Bot, opts)
 	who, err := authTest(ctx, read)
 	if err != nil {
@@ -55,7 +55,7 @@ func serveMCP(ctx context.Context, tok config.Tokens, opts slackapi.Options, s s
 	if err != nil {
 		return err
 	}
-	if err := tools.Register(srv, tools.Slack{Read: read, Write: writer.New(tok.Bot, opts)}, who.Scopes); err != nil {
+	if err := tools.Register(srv, tools.Slack{Read: read, Write: writer.New(tok.Bot, opts), Protected: protected}, who.Scopes); err != nil {
 		return err
 	}
 	return serve.Run(ctx, srv, serve.Options{Stdin: s.in, Stdout: s.out, Logger: logger})

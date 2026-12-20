@@ -105,7 +105,7 @@ func TestMCPChecksTheTokenFirst(t *testing.T) {
 	pr, pw, _ := os.Pipe()
 	defer pr.Close()
 	pw.Close()
-	err = serveMCP(context.Background(), tok, fakeAuth(t, "", `{"ok":false,"error":"token_revoked"}`), streams{in: pr, out: &out, err: &errb})
+	err = serveMCP(context.Background(), tok, fakeAuth(t, "", `{"ok":false,"error":"token_revoked"}`), nil, streams{in: pr, out: &out, err: &errb})
 	if err == nil || !strings.Contains(err.Error(), "slack-bot-mcp doctor") || !strings.Contains(err.Error(), "profile dev") {
 		t.Fatalf("err = %v", err)
 	}

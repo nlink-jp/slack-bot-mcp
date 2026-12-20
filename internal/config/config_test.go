@@ -291,3 +291,29 @@ func TestForWritingRefusesAnotherFile(t *testing.T) {
 		t.Fatalf("ForWriting = %v", err)
 	}
 }
+
+// upload_file may not send from the settings directories or the state (design
+// §3.4).
+func TestProtected(t *testing.T) {
+	env := testEnv(t, nil)
+	xdg := filepath.Join(env.Home, "xdg")
+	env.Getenv = func(k string) string {
+		if k == "XDG_CONFIG_HOME" {
+			return xdg
+		}
+		return ""
+	}
+	got := strings.Join(Protected(env), "|")
+	want := strings.Join([]string{
+		filepath.Join(xdg, "slack-bot-mcp"),
+		filepath.Dir(dotConfig(env)),
+		filepath.Dir(appSupport(env)),
+		StateRoot(env),
+	}, "|")
+	if got != want {
+		t.Fatalf("Protected = %s, want %s", got, want)
+	}
+	if p := Protected(Env{Getenv: func(string) string { return "" }}); len(p) != 0 {
+		t.Errorf("no home, yet %v", p)
+	}
+}

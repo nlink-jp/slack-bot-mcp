@@ -88,6 +88,20 @@ func StateRoot(env Env) string {
 	return filepath.Join(env.Home, "Library", "Application Support", appName, "state")
 }
 
+// Protected are the directories upload_file may never send a file from
+// (design §3.4): the three a settings file is looked for in, and the jsonl
+// form's state. Only absolute paths are listed.
+func Protected(env Env) []string {
+	var out []string
+	for _, p := range SearchPaths(env) {
+		out = append(out, filepath.Dir(p))
+	}
+	if r := StateRoot(env); r != "" {
+		out = append(out, r)
+	}
+	return out
+}
+
 // WritePath is where profile writes: ~/.config/slack-bot-mcp/config.toml
 // (design §1.4).
 func WritePath(env Env) (string, error) {
