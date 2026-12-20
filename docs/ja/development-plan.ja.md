@@ -1,6 +1,6 @@
 # 開発計画：slack-bot-mcp
 
-> Status: 改訂の承認待ち（2026-12-20 に承認。同日、los の `split_delivery` を受けて改訂）
+> Status: Approved（2026-12-20。同日、los の `split_delivery` を受けた改訂も承認）
 > 要件：[RFP](slack-bot-mcp-rfp.ja.md)　設計：[アーキテクチャ](architecture.ja.md)・[詳細設計](design.ja.md)
 
 段ごとに、作るものと、終わりの条件を書く。実装は詳細設計に従う。設計の外の振る舞いを求める指摘は、設計の変更として利用者に出し、承認されるまでコードを変えない（ADR-029）。この計画には、この製品のリポジトリの外の作業を段として書かない（los の側の判断は、issue の下書きとして利用者に渡してある）。

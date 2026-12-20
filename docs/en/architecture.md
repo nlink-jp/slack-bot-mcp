@@ -1,6 +1,6 @@
 # Architecture: slack-bot-mcp
 
-> Status: Revision awaiting approval (approved 2026-12-20; revised the same day for los's `split_delivery`)
+> Status: Approved (2026-12-20, including the same day's revision for los's `split_delivery`)
 > Requirements: [RFP](slack-bot-mcp-rfp.md) (approved 2026-12-20, approved again after revision)
 > Measurements relied on: [measurement record](work/2026-12-20-slack-measurements.md)
 

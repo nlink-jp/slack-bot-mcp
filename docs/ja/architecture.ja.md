@@ -1,6 +1,6 @@
 # アーキテクチャ：slack-bot-mcp
 
-> Status: 改訂の承認待ち（2026-12-20 に承認。同日、los の `split_delivery` を受けて改訂）
+> Status: Approved（2026-12-20。同日、los の `split_delivery` を受けた改訂も承認）
 > 要件：[RFP](slack-bot-mcp-rfp.ja.md)（2026-12-20 承認、改訂後に再承認）
 > 根拠の実測：[実測の記録](work/2026-12-20-slack-measurements.ja.md)
 

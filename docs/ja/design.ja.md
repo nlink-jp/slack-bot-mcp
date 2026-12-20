@@ -1,6 +1,6 @@
 # 詳細設計：slack-bot-mcp
 
-> Status: 改訂の承認待ち（2026-12-20 に承認。同日、los の `split_delivery` を受けて改訂）
+> Status: Approved（2026-12-20。同日、los の `split_delivery` を受けた改訂も承認）
 > 部品と判断の理由：[アーキテクチャ](architecture.ja.md)
 
 部品ごとに、入力・出力・手順・上限・誤りと悪意のある入力の扱い・試験を書く。試験の「答えを決めるもの」は、実装から取らず、RFC・Slack の文書・実測の記録・los の約束から取る。

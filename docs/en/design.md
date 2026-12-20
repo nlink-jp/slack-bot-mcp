@@ -1,6 +1,6 @@
 # Detailed design: slack-bot-mcp
 
-> Status: Revision awaiting approval (approved 2026-12-20; revised the same day for los's `split_delivery`)
+> Status: Approved (2026-12-20, including the same day's revision for los's `split_delivery`)
 > Components and the reasons for decisions: [architecture](architecture.md)
 
 Per component: inputs, outputs, procedure, bounds, handling of errors and hostile input, and tests. What decides a test's expected result is never taken from the implementation, but from the RFCs, Slack's documentation, the measurement record and the los contract.
