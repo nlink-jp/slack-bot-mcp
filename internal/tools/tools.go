@@ -108,7 +108,7 @@ func (h *handlers) tools() []entry {
 	if h.has("chat:write") {
 		add("post_message", func(s *mcptool.Server) error {
 			return mcptool.Add(s, mcptool.Tool{Name: "post_message", Annotations: json.RawMessage(additive),
-				Description: "Post a message as the bot to a channel or a DM the bot is in, or reply in a thread with thread_ts. Returns the channel and the new message's ts. The bot cannot open a new DM.",
+				Description: "Post a message as the bot to a channel or a DM the bot is in, or reply in a thread with thread_ts. A thread_ts naming no message in the channel is refused and nothing is posted. Returns the channel, the new message's ts and, for a reply, the thread's ts (a reply to a reply goes into the parent's thread). The bot cannot open a new DM.",
 				InputSchema: schema(`"channel","text"`, pChannel+","+pText+","+pBlocks+","+pThreadTS)}, h.postMessage)
 		})
 		add("update_message", func(s *mcptool.Server) error {
@@ -197,10 +197,73 @@ func (h *handlers) postMessage(ctx context.Context, a postArgs) (any, error) {
 	if blocks != nil {
 		args["blocks"] = blocks
 	}
+	checked := false
 	if a.ThreadTS != nil {
 		args["thread_ts"] = *a.ThreadTS
+		var err error
+		if checked, err = h.threadExists(ctx, a.Channel, *a.ThreadTS); err != nil {
+			return nil, err
+		}
 	}
-	return h.writeAndAnswer(ctx, writer.ChatPostMessage, args)
+	resp, err := h.slack.Write.Call(ctx, writer.ChatPostMessage, args)
+	if err != nil {
+		return nil, toolerr.FromSlack(err)
+	}
+	var raw struct {
+		Channel string `json:"channel"`
+		TS      string `json:"ts"`
+		Message struct {
+			ThreadTS string `json:"thread_ts"`
+		} `json:"message"`
+	}
+	if err := resp.Decode(&raw); err != nil || !channelID.MatchString(raw.Channel) || !tsShape.MatchString(raw.TS) {
+		return nil, mcptool.NewError(toolerr.CodeBadResponse, "Slack's answer has no channel and ts")
+	}
+	out := postResult{Channel: raw.Channel, TS: raw.TS}
+	if tsShape.MatchString(raw.Message.ThreadTS) {
+		out.ThreadTS = raw.Message.ThreadTS
+	}
+	if a.ThreadTS != nil && out.ThreadTS == "" {
+		// Unchecked (no history permission), and Slack put it in the channel.
+		no := false
+		out.InThread = &no
+		out.Note = "no message " + *a.ThreadTS + " was found to reply to, so Slack posted this to the channel itself"
+		if checked {
+			out.Note = "Slack posted this to the channel itself, not in the thread"
+		}
+	}
+	return out, nil
+}
+
+type postResult struct {
+	Channel  string `json:"channel"`
+	TS       string `json:"ts"`
+	ThreadTS string `json:"thread_ts,omitempty"`
+	InThread *bool  `json:"in_thread,omitempty"`
+	Note     string `json:"note,omitempty"`
+}
+
+// threadExists checks that thread_ts names a message in the channel, since
+// Slack posts a reply to a missing one into the channel itself (measurement
+// 2026-12-20, output core). It reports false, with no error, when the token
+// cannot read the channel's history: the post goes ahead and its answer shows
+// where it went.
+func (h *handlers) threadExists(ctx context.Context, channel, ts string) (bool, error) {
+	if !h.has(historyScopes...) {
+		return false, nil
+	}
+	_, err := h.slack.Read.Call(ctx, slackapi.ConversationsReplies, slackapi.Args{"channel": channel, "ts": ts, "limit": 1})
+	var se *slackapi.Error
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.As(err, &se) && se.Slack == "thread_not_found":
+		return false, invalid("thread_ts", "there is no message %s in this channel to reply to; nothing was posted", ts)
+	case errors.As(err, &se) && se.Kind == slackapi.KindMissingScope:
+		return false, nil
+	default:
+		return false, toolerr.FromSlack(err)
+	}
 }
 
 type updateArgs struct {

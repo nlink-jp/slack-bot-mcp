@@ -78,6 +78,18 @@ func (f *fakeSlack) last(t *testing.T, method string) map[string]any {
 	return nil
 }
 
+func (f *fakeSlack) count(method string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if c.method == method {
+			n++
+		}
+	}
+	return n
+}
+
 func open(t *testing.T, f *fakeSlack, scopes []string) *client.Client {
 	srv := f.serve(t)
 	opts := slackapi.Options{BaseURL: srv.URL}
@@ -165,14 +177,18 @@ func TestProbesAndContract(t *testing.T) {
 func TestPostMessage(t *testing.T) {
 	f := &fakeSlack{answers: map[string]func(map[string]any) string{
 		"chat.postMessage": func(a map[string]any) string {
-			return fmt.Sprintf(`{"ok":true,"channel":%q,"ts":"1712345678.000200"}`, a["channel"])
+			return fmt.Sprintf(`{"ok":true,"channel":%q,"ts":"1712345678.000200","message":{"thread_ts":"1712345678.000100"}}`, a["channel"])
 		},
+		"conversations.replies": func(map[string]any) string { return `{"ok":true,"messages":[{"ts":"1712345678.000100"}]}` },
 	}}
 	c := open(t, f, all)
-	var out posted
+	var out postResult
 	result(t, tooltest.Call(t, c, "post_message", `{"channel":"C0TEST01","text":"hello","thread_ts":"1712345678.000100","blocks":[{"type":"divider"}]}`), &out)
-	if out.Channel != "C0TEST01" || out.TS != "1712345678.000200" {
+	if out.Channel != "C0TEST01" || out.TS != "1712345678.000200" || out.ThreadTS != "1712345678.000100" || out.InThread != nil {
 		t.Errorf("result %+v", out)
+	}
+	if a := f.last(t, "conversations.replies"); a["ts"] != "1712345678.000100" || a["limit"] != "1" {
+		t.Errorf("checked the thread with %v", a)
 	}
 	a := f.last(t, "chat.postMessage")
 	if a["text"] != "hello" || a["thread_ts"] != "1712345678.000100" {
@@ -393,5 +409,55 @@ func TestUsageHasEveryCode(t *testing.T) {
 		if !strings.Contains(b.Text, "- "+name+":") {
 			t.Errorf("get_usage lacks %s", name)
 		}
+	}
+}
+
+// Slack posts a reply to a thread_ts that names no message into the channel
+// (measurement 2026-12-20, output core), so post_message checks the parent
+// first (design §3.4).
+func TestPostMessageChecksTheThread(t *testing.T) {
+	replies := ""
+	f := &fakeSlack{answers: map[string]func(map[string]any) string{
+		"conversations.replies": func(map[string]any) string { return replies },
+		"chat.postMessage": func(map[string]any) string {
+			return `{"ok":true,"channel":"C0TEST01","ts":"1712345678.000200","message":{}}`
+		},
+	}}
+	c := open(t, f, all)
+	args := `{"channel":"C0TEST01","text":"x","thread_ts":"1000000000.000001"}`
+
+	replies = `{"ok":false,"error":"thread_not_found"}`
+	e := toolError(t, tooltest.Call(t, c, "post_message", args), toolerr.CodeInvalidArguments)
+	if e.Details["argument"] != "thread_ts" || !strings.Contains(e.Message, "nothing was posted") {
+		t.Errorf("%+v", e)
+	}
+	replies = `{"ok":false,"error":"channel_not_found"}`
+	toolError(t, tooltest.Call(t, c, "post_message", args), toolerr.CodeNotInChannel)
+	if n := f.count("chat.postMessage"); n != 0 {
+		t.Fatalf("posted %d times after a failed check", n)
+	}
+
+	// The check cannot be made: post, and say where it went.
+	replies = `{"ok":false,"error":"missing_scope","needed":"groups:history"}`
+	var out postResult
+	result(t, tooltest.Call(t, c, "post_message", args), &out)
+	if out.InThread == nil || *out.InThread || !strings.Contains(out.Note, "to the channel itself") || out.ThreadTS != "" {
+		t.Errorf("missing_scope: %+v", out)
+	}
+
+	// Without any history permission, no check is tried.
+	c = open(t, f, []string{"chat:write"})
+	before := f.count("conversations.replies")
+	out = postResult{}
+	result(t, tooltest.Call(t, c, "post_message", args), &out)
+	if f.count("conversations.replies") != before || out.InThread == nil || *out.InThread {
+		t.Errorf("no history permission: %+v", out)
+	}
+
+	// No thread_ts: no check, no in_thread.
+	out = postResult{}
+	result(t, tooltest.Call(t, c, "post_message", `{"channel":"C0TEST01","text":"x"}`), &out)
+	if out.InThread != nil || out.Note != "" {
+		t.Errorf("top level: %+v", out)
 	}
 }

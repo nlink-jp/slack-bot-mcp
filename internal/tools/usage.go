@@ -24,7 +24,7 @@ operator for one that is missing.
 
 `)
 	descriptions := map[string]string{
-		"post_message":   "post to a channel or a DM the bot is in; thread_ts replies in a thread. Returns channel and ts. The bot cannot open a new DM.",
+		"post_message":   "post to a channel or a DM the bot is in; thread_ts replies in a thread, and one naming no message is refused before anything is posted. Returns channel, ts and the thread's thread_ts. The bot cannot open a new DM.",
 		"update_message": "replace the text of the bot's own message.",
 		"delete_message": "delete the bot's own message.",
 		"add_reaction":   "react with an emoji name (thumbsup, eyes; thumbsup::skin-tone-3).",
