@@ -145,3 +145,39 @@ func TestEndToEnd(t *testing.T) {
 	say("get_usage answers", e == "")
 	say("all nine tools listed", len(names) == 9 && slices.Contains(names, "get_usage"))
 }
+
+// TestToolList prints the tools the running server shows and what calling
+// add_reaction answers: after reactions:write is taken from the token, the
+// tool is gone (RFP success criterion 2).
+func TestToolList(t *testing.T) {
+	bin, _ := filepath.Abs("../../dist/slack-bot-mcp")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "mcp", "--profile", *profile)
+	in, _ := cmd.StdinPipe()
+	out, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Wait()
+	conn, err := client.NewLineConn(out, in, func() { cmd.Process.Kill() }, client.LineOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.Open(ctx, conn, client.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	tools, err := c.ListTools(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tl := range tools.Tools {
+		names = append(names, tl.Name)
+	}
+	fmt.Println("tools:", names)
+	_, err = c.CallTool(ctx, "add_reaction", json.RawMessage(`{"channel":"C0000000000","ts":"1000000000.000001","name":"eyes"}`), nil)
+	fmt.Println("calling add_reaction:", err)
+}

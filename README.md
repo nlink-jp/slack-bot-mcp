@@ -21,7 +21,12 @@ Make one Slack app per agent.
    - **Connection token** (`xapp-…`, for the watch): **Basic Information** → **App-Level Tokens** → **Generate Token and Scopes**, with the scope `connections:write`.
 5. Invite the bot to the channels it works in (`/invite @bot-name` in the channel).
 
-To keep the agent from an operation, remove its permission from the app. The tools of a removed permission are no longer shown to the agent.
+To keep the agent from an operation, remove its permission from the app. The tools of a removed permission are no longer shown to the agent. Slack only ever adds permissions to an existing token, so after removing one:
+
+1. Revoke the bot token: revoke the tokens on **OAuth & Permissions**, or remove the app from the workspace (Slack's **Manage apps**). Do not use **Delete App**, which deletes the app itself.
+2. **Install to Workspace** again. Revoking takes the bot out of its channels: invite it again.
+3. Save the new bot token with `slack-bot-mcp profile add <name>`.
+4. `slack-bot-mcp doctor` lists the permission as missing and its tools as hidden.
 
 ## Save the tokens
 

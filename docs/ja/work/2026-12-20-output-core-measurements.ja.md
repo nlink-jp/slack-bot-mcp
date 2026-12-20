@@ -64,6 +64,14 @@
 | `chat.postMessage`、`thread_ts` = スレッドの中の返事 | 親のスレッドに入る（答えの `message.thread_ts` は親の `ts`） |
 | `chat.postMessage`、`thread_ts` = 無い `ts` | チャンネルにふつうの投稿として出る（答えの `message.thread_ts` が無い。`conversations.history` にも `thread_ts` なしで載る） |
 
+## 権限を外したとき
+
+アプリの設定で `reactions:write` を外し、入れ直した（reinstall）後も、ボットのトークンには `reactions:write` が残り（`X-Oauth-Scopes`）、`reactions.add` も成功した。Slack の文書（[Installing with OAuth](https://docs.slack.dev/authentication/installing-with-oauth/)）のとおりで、入れるたびに権限は足されるだけで、今のトークンから権限を減らすには、トークンを取り消すしかない。
+
+トークンを取り消して入れ直し、新しいトークンを保存し直すと、`doctor` は `reactions:write` を欠けとして示し、MCP の道具の一覧から `add_reaction` が消えた。呼ぶと `unknown tool` になった（RFP の成功の基準 2）。取り消すと、ボットは私用チャンネルから外れた。入れ直した後に招き直す必要がある。
+
+したがって、権限を外して道具を隠すには、外した後にトークンを取り消してから入れ直し、新しいボットのトークンを保存し直す必要がある。README の手順をこれに合わせた。
+
 ## 設計に合う点
 
 - Slack は知らない引数を黙って無視し、`limit` の上限も黙って縮める。道具の入力は `additionalProperties: false` と範囲の確かめで、Slack に送る前に断る（設計 §3.3）。

@@ -64,6 +64,14 @@ The record of the measurements at the start of Phase 2a of the development plan.
 | `chat.postMessage`, `thread_ts` = a reply inside a thread | it goes into the parent's thread (the answer's `message.thread_ts` is the parent's `ts`) |
 | `chat.postMessage`, `thread_ts` = a `ts` that does not exist | posted to the channel as an ordinary message (the answer's `message` has no `thread_ts`; `conversations.history` lists it without one too) |
 
+## Removing a permission
+
+After `reactions:write` was removed in the app's settings and the app reinstalled, the bot token still had `reactions:write` (`X-Oauth-Scopes`) and `reactions.add` still succeeded. This is as Slack's documentation ([Installing with OAuth](https://docs.slack.dev/authentication/installing-with-oauth/)) says: each installation only adds permissions, and the only way to take one from a token is to revoke the token.
+
+After the token was revoked, the app installed again and the new token saved, `doctor` listed `reactions:write` as missing and `add_reaction` was gone from the MCP tool list; calling it answered `unknown tool` (RFP success criterion 2). Revoking took the bot out of the private channel, so it has to be invited again after installing.
+
+So to hide tools by removing a permission, the token must be revoked after the removal, the app installed again, and the new bot token saved again. The README's steps now say so.
+
 ## Where it fits the design
 
 - Slack ignores unknown arguments and silently lowers a `limit` past its maximum. The tools refuse both before sending, with `additionalProperties: false` and the range checks (design §3.3).

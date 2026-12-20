@@ -45,6 +45,9 @@ func TestFollowup(t *testing.T) {
 		Channels []struct{ ID string } `json:"channels"`
 	}
 	resp.Decode(&convs)
+	if len(convs.Channels) == 0 {
+		t.Fatal("the bot is in no private channel; invite it to the test channel")
+	}
 	ch := convs.Channels[0].ID
 
 	var made []string
@@ -123,6 +126,9 @@ func TestLeftovers(t *testing.T) {
 		Channels []struct{ ID string } `json:"channels"`
 	}
 	resp.Decode(&convs)
+	if len(convs.Channels) == 0 {
+		t.Fatal("the bot is in no private channel; invite it to the test channel")
+	}
 	resp, err = r.Call(ctx, slackapi.ConversationsHistory, slackapi.Args{"channel": convs.Channels[0].ID, "limit": 100})
 	if err != nil {
 		t.Fatal(err)
