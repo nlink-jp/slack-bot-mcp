@@ -28,6 +28,8 @@ To keep the agent from an operation, remove its permission from the app. The too
 3. Save the new bot token with `slack-bot-mcp profile add <name>`.
 4. `slack-bot-mcp doctor` lists the permission as missing and its tools as hidden.
 
+The tools are chosen when `mcp` starts. After adding a permission (and installing the app again), restart the MCP server, or the MCP client that starts it, to have its tools shown. A permission removed while it runs makes its tools fail with `missing_scope`, naming the permission.
+
 ## Save the tokens
 
 ```bash
@@ -165,7 +167,7 @@ fields = { author = { type = "id" }, channel = { type = "id" }, external_id = { 
 
 ## Use it as a JSON Lines watch
 
-`watch --format jsonl` writes one JSON line a notice on standard output, for other tools: replies and reactions to the bot's own posts (posted within 7 days), mentions and DMs.
+`watch --format jsonl` writes one JSON line a notice on standard output, for other tools: replies and reactions to the bot's own posts (those the watch saw, for 7 days after it saw them), mentions and DMs.
 
 ```bash
 slack-bot-mcp watch --format jsonl --profile <name> [--state-dir <path>]
