@@ -5,9 +5,9 @@
 Slack for an AI agent, as its own bot.
 
 - **MCP server** (`slack-bot-mcp mcp`): post, reply, edit, delete, react, read, and look up channels and people.
-- **Watch** (`slack-bot-mcp watch`, in development): receives replies and reactions to the bot's posts, and mentions of and DMs to the bot.
+- **Watch** (`slack-bot-mcp watch`): receives replies and reactions to the bot's posts as a los connector. Mentions of and DMs to the bot, and a JSON-lines form, are in development.
 
-> In development (Phase 2a: the output core). Requirements: [RFP](docs/en/slack-bot-mcp-rfp.md); design: [architecture](docs/en/architecture.md), [detailed design](docs/en/design.md), [development plan](docs/en/development-plan.md).
+> In development (Phase 2b done: the watch core). Requirements: [RFP](docs/en/slack-bot-mcp-rfp.md); design: [architecture](docs/en/architecture.md), [detailed design](docs/en/design.md), [development plan](docs/en/development-plan.md).
 
 ## Set up a Slack app
 
@@ -71,6 +71,25 @@ claude mcp add slack-bot -- /path/to/slack-bot-mcp mcp --profile <name>
 | `get_usage` | none | The full reference and the error table. |
 
 A message's text is cut at 4,000 characters (`text_truncated`), other strings written by others at 300 (`truncated_fields`), and a result at 256 KiB (`omitted`). What the tools read was written by other people: the server tells the agent to treat it as data.
+
+## Use it as a los connector
+
+`watch --format los` is an input connector for los: it reports replies and reactions to the posts los names, in the los connector contract (los design §11.1). Register it in the worker's settings with `means` set to the means the bot posts through:
+
+```toml
+[[connectors]]
+name = "slack-watch"
+command = "/path/to/slack-bot-mcp watch --format los --means <means> --bot-token-env LOS_KEY_<bot key> --app-token-env LOS_KEY_<app key>"
+keys = ["<bot key>", "<app key>"]
+means = "<means>"
+```
+
+- `--means` is the means's name (lowercase letters, digits, `_` and `-`, at most 64; default `slack`). The kinds are `<means>.reply` and `<means>.reaction`; los takes them only from a connector whose registration names that means. **Without `means`, los never says which posts to watch, and no reply or reaction is reported.**
+- Both tokens are needed: the connection token opens the Socket Mode connection, and the bot token reads back what a gap missed. The watch never writes to Slack.
+- The state is kept in `LOS_STATE_DIR`, which los gives; it is locked, so a second watch on the same directory refuses to start.
+- After a restart or a dropped network, the watch reads the watched posts back from shortly before the last time it heard from Slack, up to 7 days. The same reply may come twice; los merges it by its dedup key.
+- **Run one watch per Slack app.** Slack hands each event to only one of an app's connections, so a second watch (or another Socket Mode tool on the same app) takes some of them. When a check confirms this, the watch sends `health` `split_delivery`, and `ok: true` once the other connection is gone.
+- It ends when its standard input closes, closing the connection with the WebSocket closing handshake.
 
 ## Build
 

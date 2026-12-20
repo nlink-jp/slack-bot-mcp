@@ -5,9 +5,9 @@
 AI エージェントが、自分のボットの身元で Slack を使うための道具です。
 
 - **MCP サーバ**（`slack-bot-mcp mcp`）：投稿・返信・直す・消す・反応を付ける・読む・チャンネルと人を調べる。
-- **見張り**（`slack-bot-mcp watch`、開発中）：ボットの投稿への返事と反応、ボットへのメンションと DM を受け取る。
+- **見張り**（`slack-bot-mcp watch`）：ボットの投稿への返事と反応を、los のコネクタとして受け取る。ボットへのメンションと DM、JSON Lines の形は開発中。
 
-> 開発中です（段 2a：出力の核）。要件は [RFP](docs/ja/slack-bot-mcp-rfp.ja.md)、設計は [アーキテクチャ](docs/ja/architecture.ja.md)・[詳細設計](docs/ja/design.ja.md)・[開発計画](docs/ja/development-plan.ja.md) にあります。
+> 開発中です（段 2b まで済み：見張りの核）。要件は [RFP](docs/ja/slack-bot-mcp-rfp.ja.md)、設計は [アーキテクチャ](docs/ja/architecture.ja.md)・[詳細設計](docs/ja/design.ja.md)・[開発計画](docs/ja/development-plan.ja.md) にあります。
 
 ## Slack アプリを用意する
 
@@ -71,6 +71,25 @@ claude mcp add slack-bot -- /path/to/slack-bot-mcp mcp --profile <名前>
 | `get_usage` | 不要 | 全体の説明と誤りの表。 |
 
 投稿の文は 4,000 文字で切り（`text_truncated`）、他人が書いたそれ以外の文字列は 300 文字で切り（`truncated_fields`）、結果は 256 KiB までにします（`omitted`）。道具が読む文は他人が書いたものなので、データとして扱うようエージェントに伝えています。
+
+## los のコネクタとして使う
+
+`watch --format los` は los の入力のコネクタです。los が名指した投稿への返事と反応を、los のコネクタの約束（los 設計 §11.1）で送ります。労働者の設定に、ボットが投稿に使う手段を `means` に書いて登録します。
+
+```toml
+[[connectors]]
+name = "slack-watch"
+command = "/path/to/slack-bot-mcp watch --format los --means <手段> --bot-token-env LOS_KEY_<ボットの鍵> --app-token-env LOS_KEY_<接続用の鍵>"
+keys = ["<ボットの鍵>", "<接続用の鍵>"]
+means = "<手段>"
+```
+
+- `--means` は手段の名前です（小文字・数字・`_`・`-`、64 文字まで。既定は `slack`）。種類は `<手段>.reply` と `<手段>.reaction` で、los は、登録でその手段を名指したコネクタからだけ受けます。**`means` を書かないと、los は見張る投稿を知らせてこないので、返事も反応も届きません。**
+- トークンは両方要ります。接続用のトークンで Socket Mode の接続を開き、ボットのトークンで、途切れていた間の分を読み直します。見張りは Slack に書きません。
+- 状態は los が渡す `LOS_STATE_DIR` に置きます。錠をかけるので、同じディレクトリで 2 つ目の見張りは起動しません。
+- 再起動や回線の断の後は、最後に Slack から受け取った時刻の少し前から、見張る投稿を読み直します（7 日前まで）。同じ返事が 2 度届くことがありますが、los が重複の鍵でまとめます。
+- **Slack のアプリ 1 つに、見張りは 1 つにしてください。** Slack は 1 つの知らせを、アプリの接続のどれか 1 本にだけ送るので、2 つ目の見張り（同じアプリを使うほかの Socket Mode の道具も）が一部を取ってしまいます。確かめてそうと分かると、見張りは `health` の `split_delivery` を送り、ほかの接続が無くなれば `ok: true` を送ります。
+- 標準入力が閉じたら、WebSocket の閉じる手順で接続を閉じて終わります。
 
 ## ビルド
 

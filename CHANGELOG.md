@@ -18,6 +18,11 @@ All notable changes to this project are documented here. The format follows
   Results are bounded (4,000 characters a message text, 300 other strings,
   256 KiB a result). `post_message` refuses a `thread_ts` that names no
   message in the channel.
+- `watch --format los [--means <name>]`: a los input connector over Socket
+  Mode that reports replies and reactions to the posts los names, holds each
+  stimulus in a queue on disk until los answers it, reads watched posts back
+  after a restart or a dropped network (up to 7 days), and sends `health`
+  (`auth`, `unreachable`, `rate_limited`, `bad_response`, `split_delivery`).
 - `doctor`: where the settings and tokens were read from, whether Slack
   accepts the bot token, the permissions missing from the manifest and the
   tools they hide.
