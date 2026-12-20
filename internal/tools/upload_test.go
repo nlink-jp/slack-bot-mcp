@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -187,5 +188,52 @@ func TestWorkDirCodes(t *testing.T) {
 		if p[0] != p[1] {
 			t.Errorf("%s is %s in mcptool/workdir", p[0], p[1])
 		}
+	}
+}
+
+// A folder on the way swapped for a link after the checks: the file actually
+// opened is judged again, and nothing is sent (the review of 8866a08).
+func TestUploadFileSwappedForALink(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("this system cannot say where an open file is")
+	}
+	u := newUpload(t)
+	c := u.open(t, true)
+	sub := filepath.Join(u.work, "sub")
+	os.Mkdir(sub, 0o700)
+	write(t, filepath.Join(sub, "a.txt"), "ordinary")
+	write(t, filepath.Join(u.protected, "a.txt"), "bot_token = \"xoxb-...\"")
+	betweenCheckAndOpen = func() {
+		os.Rename(sub, sub+".old")
+		os.Symlink(u.protected, sub)
+	}
+	t.Cleanup(func() { betweenCheckAndOpen = func() {} })
+	e := toolError(t, tooltest.Call(t, c, "upload_file", fmt.Sprintf(`{"work_dir":%q,"path":"sub/a.txt","channel":"C0TEST01"}`, u.work)), toolerr.CodeInvalidArguments)
+	if !strings.Contains(e.Message, "changed") {
+		t.Errorf("%+v", e)
+	}
+	if u.f.count("files.getUploadURLExternal") != 0 {
+		t.Error("Slack was asked")
+	}
+}
+
+// realPath names the opened file as the system does.
+func TestRealPath(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("this system cannot say where an open file is")
+	}
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "x"), "x")
+	f, err := os.Open(filepath.Join(dir, "x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	want, _ := filepath.EvalSymlinks(filepath.Join(dir, "x"))
+	if got, ok := realPath(f); !ok || got != want {
+		t.Errorf("realPath = %q %v, want %q", got, ok, want)
+	}
+	if !inside(dir, want) || inside(dir, filepath.Dir(dir)) || inside(filepath.Join(dir, "y"), want) {
+		t.Error("inside")
 	}
 }

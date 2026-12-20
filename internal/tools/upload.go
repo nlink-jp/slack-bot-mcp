@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 	"unicode/utf8"
 
 	"github.com/nlink-jp/mcptool"
@@ -83,6 +82,7 @@ func (h *handlers) readUpload(ctx context.Context, a uploadArgs) (string, []byte
 	if where != full {
 		return "", nil, invalid("path", "path goes through a symbolic link; name the file itself")
 	}
+	betweenCheckAndOpen()
 	before, err := os.Lstat(full)
 	if err != nil {
 		return "", nil, invalid("path", "there is no file %s in work_dir", a.Path)
@@ -93,14 +93,25 @@ func (h *handlers) readUpload(ctx context.Context, a uploadArgs) (string, []byte
 	if before.Size() > MaxUpload {
 		return "", nil, mcptool.Errorf(toolerr.CodeFileTooLarge, "the file is %d bytes; at most %d (50 MiB) can be sent", before.Size(), MaxUpload)
 	}
-	f, err := os.OpenFile(full, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := openNoFollow(full)
 	if err != nil {
 		return "", nil, invalid("path", "%s cannot be opened", a.Path)
 	}
 	defer f.Close()
+	changed := invalid("path", "%s changed while it was being checked, or goes through a link; try again", a.Path)
 	now, err := f.Stat()
 	if err != nil || !os.SameFile(before, now) || !now.Mode().IsRegular() {
-		return "", nil, invalid("path", "%s changed while it was being read; try again", a.Path)
+		return "", nil, changed
+	}
+	// A folder on the way may have been swapped for a link after the
+	// checks: judge again where the opened file actually is.
+	if real, ok := realPath(f); ok {
+		if !inside(dir, real) {
+			return "", nil, changed
+		}
+		if reason, why := r.OutboundPath(full, real); why != "" {
+			return "", nil, denied(a.Path, reason, why)
+		}
 	}
 	body, err := io.ReadAll(io.LimitReader(f, MaxUpload+1))
 	if err != nil {
@@ -110,6 +121,24 @@ func (h *handlers) readUpload(ctx context.Context, a uploadArgs) (string, []byte
 		return "", nil, mcptool.Errorf(toolerr.CodeFileTooLarge, "the file is larger than %d bytes (50 MiB)", MaxUpload)
 	}
 	return filepath.Base(full), body, nil
+}
+
+// betweenCheckAndOpen lets a test change the files between the checks on the
+// path and the opening.
+var betweenCheckAndOpen = func() {}
+
+// inside reports whether the file real lies under the work directory dir,
+// both as the system names them (the case of a name may differ from how it
+// was typed on a file system that ignores case).
+func inside(dir, real string) bool {
+	if d, err := os.Open(dir); err == nil {
+		if r, ok := realPath(d); ok {
+			dir = r
+		}
+		d.Close()
+	}
+	rel, err := filepath.Rel(dir, real)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // uploadFile sends a file to a channel or a thread (design §3.4):
