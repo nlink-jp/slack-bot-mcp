@@ -1,6 +1,6 @@
 # Architecture: slack-bot-mcp
 
-> Status: Approved (2026-12-20, including the same day's revision for los's `split_delivery`)
+> Status: Approved (2026-12-20, including the same day's revisions for los's `split_delivery` and, in Phase 2b, taking sleep out of the premises)
 > Requirements: [RFP](slack-bot-mcp-rfp.md) (approved 2026-12-20, approved again after revision)
 > Measurements relied on: [measurement record](work/2026-12-20-slack-measurements.md)
 
@@ -138,8 +138,8 @@ Slack's resends cover a gap of up to about 6 minutes (measurement M2c).
 
 - Rejected: reading again only when the gap was longer than 6 minutes. The 6-minute boundary comes from one measurement and Slack does not document it. Notices around the boundary would be lost.
 - Chosen: on every reconnection, read again from a little before the start of the range not yet covered. Overlaps are merged by the deduplication key (los in its inbox, a jsonl consumer by `dedup_key`). The calls are about two per watched post and one per channel and DM; with a few dozen watched posts it ends within minutes.
-- The last time alive advances only on **evidence of a received frame**, never by a timer. Right after waking from sleep, the process still believes its connection is alive; writing the time by a timer would push the sleep out of the range read again. No frame arrives from a dead connection, so advancing on evidence leaves the time before the sleep.
-- Times are kept by the wall clock: Go timers and the monotonic clock stop during macOS sleep (knowledge "Whether a time limit counts sleep is decided by the clock").
+- The last time alive advances only on **evidence of a received frame**, never by a timer. When the network silently drops, the process believes its connection is alive until it notices (15 seconds after a ping, at most 60 seconds with nothing received); writing the time by a timer would push that stretch out of the range read again. No frame arrives from a dead connection, so advancing on evidence leaves the time before the drop.
+- Times are kept by the wall clock: they are kept across processes and compared with Slack's `ts` after a restart (a monotonic clock means nothing outside its process).
 - **The start of the range not yet covered** is kept apart from the last time alive, and cleared only when a reading-again finishes. Otherwise a range where reading again was cut off, or notices Slack could not be acknowledged for, would fall out of the next reading-again.
 - Reading again has no call cap; it reads to the end at a rate below the rate limit. With a cap, the next reading-again would stop at the same place every time.
 
@@ -199,7 +199,6 @@ RFP §2 named `~/.config/slack-bot-mcp/config.toml`. Following the knowledge ent
 | An upstream that silently ignores arguments: do not declare the ignored ones | `search_slack` does not take `channel_types`. Other arguments are declared only after measuring that they work (development plan Phase 3) |
 | Read hand-written TOML strictly / a named settings file that is absent is an error | `config` |
 | On macOS, look in both places for the settings file | §5.8 |
-| Whether a time limit counts sleep is decided by the clock | §5.3 |
 | In long-lived servers, per-call state ends with the call or has an expiry | A 429 wait is held as a time, never as a boolean across calls |
 | Do not answer the peer's requests with a goroutine per request | `wsclient` has one writer and a bounded queue |
 | Bounded line reading | The los format's standard input discards an over-long line up to its newline and keeps reading (ending would bring the same line back on every restart) |

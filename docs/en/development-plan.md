@@ -1,6 +1,6 @@
 # Development plan: slack-bot-mcp
 
-> Status: Approved (2026-12-20, including the same day's revision for los's `split_delivery`)
+> Status: Approved (2026-12-20, including the same day's revisions for los's `split_delivery` and, in Phase 2b, taking out the sleep check)
 > Requirements: [RFP](slack-bot-mcp-rfp.md)  Design: [architecture](architecture.md), [detailed design](design.md)
 
 Each phase gives what is built and its completion criteria. Implementation follows the detailed design. A finding that asks for behaviour outside the design goes to the user as a design change, and the code does not change until it is approved (ADR-029). This plan has no phase for work outside this product's repository (what los must decide was handed to the user as issue drafts).
@@ -36,8 +36,8 @@ First, try "an invalid value, an unknown argument, a missing channel" against th
 - On real Slack, under a fake supervisor (a test tool speaking the los contract §11.1), replies and reactions arrive.
 - Both forms of success criterion 3 are checked on real Slack:
   - The process stops: stop the watch, wait 8 minutes; replies and reactions added meanwhile arrive after it starts again.
-  - The connection dies while the process lives: with the watch running, put the Mac to sleep for 10 minutes; replies and reactions added meanwhile arrive after waking. The sleep is done once by the user (it changes the machine's state, so we do not do it).
-- In the same sleep, record `num_connections` in the `hello`s after waking, to measure how long Slack keeps counting a dead connection (measurement M7); this sets T of detailed design §5.6. Run two watches and check that `split_delivery` is confirmed and sent, and that `ok: true` is sent when one stops.
+  - The connection dies while the process lives (the network silently drops): checked by detailed design §8.1's fake-Slack test (the connection silently dropped, the wall clock moved 10 minutes). The Mac it runs on is not put to sleep, so no check puts the real Mac to sleep.
+- Pause the watch's process for 10 minutes (`SIGSTOP`), so Slack sees a connection that stopped answering without being closed, and record `num_connections` in the `hello` after it resumes, to measure how long Slack keeps counting a dead connection (measurement M7); this sets T of detailed design §5.6. Run two watches and check that `split_delivery` is confirmed and sent, and that `ok: true` is sent when one stops.
 
 After this phase, los's Phase 2.10 can use it (output and return path).
 

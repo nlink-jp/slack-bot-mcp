@@ -1,7 +1,7 @@
 # RFP: slack-bot-mcp
 
 > Generated: 2026-12-20
-> Status: Approved (2026-12-20, revised) (first approved 2026-12-20; revised after the design-phase measurements and approved again the same day)
+> Status: Approved (2026-12-20, revised) (first approved 2026-12-20; revised after the design-phase measurements and approved again the same day; the Phase 2b revision taking sleep out of the gap examples approved the same day)
 
 slack-bot-mcp is a product with which an agent uses Slack under its own bot identity. It has an MCP server and a connector that watches for replies and reactions.
 
@@ -17,7 +17,7 @@ The first user is los. los posts the output of its first worker (watching and su
 
 1. **los can use Slack through this product alone.** The first los worker posts, replies with follow-ups, and receives replies and reactions using only this product's MCP server and connector.
 2. **Tools follow the token's permissions.** A tool whose permission the token lacks is not shown. This is confirmed with an app whose permissions are reduced, in a private channel on real Slack.
-3. **Nothing is dropped.** Across connection refreshes Slack asks for and gaps longer than 6 minutes (the Mac sleeping or restarting, the network going down), no reply or reaction to a watched post, and nothing addressed to the bot, is lost. Sending the same notice twice is allowed (the receiver merges them by the deduplication key).
+3. **Nothing is dropped.** Across connection refreshes Slack asks for and gaps longer than 6 minutes (a restart, the network going down), no reply or reaction to a watched post, and nothing addressed to the bot, is lost. Sending the same notice twice is allowed (the receiver merges them by the deduplication key).
 4. **People can use it too.** It can be registered as an MCP server with Claude Code and nagent.
 
 ## 2. Functional Specification
@@ -227,3 +227,4 @@ Reason: It fits the definition of a Slack automation tool that runs under a bot 
 - **Series:** of chatops-series and util-series, the user chose chatops-series.
 - **Revision (2026-12-20, after the design-phase measurements):** while preparing the measurement, the user pointed out that having to invite two bots looked like a practical obstacle. What the split protected was that the reading connector cannot write; two options were laid out: one app with only the connection token for the connector (option C), and one app with the connector also holding the bot token (option B). The user chose one app. The measurements showed that the connection token can neither read nor write, and that notices from a gap longer than about 6 minutes are lost and can be read again only with the bot token. The user chose option B (nothing dropped). Success criteria 2 and 3, the connector and the showing of tools in §2, §3, Phase 1 of §4, §5, §7 and §8 were revised to match ([measurement record](work/2026-12-20-slack-measurements.md)).
 - **The search argument:** the measurement showed that naming private channels raises no error and silently returns public-channel results, so `search_slack` does not accept the kinds of channel to search.
+- **Revision (2026-12-20, Phase 2b):** "the Mac sleeping" was taken out of the gap examples in success criterion 3. The Mac it runs on is not put to sleep (the premise the user gave in los's RFP phase), yet I had listed it. No check puts the real Mac to sleep.

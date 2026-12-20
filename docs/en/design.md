@@ -1,6 +1,6 @@
 # Detailed design: slack-bot-mcp
 
-> Status: Approved (2026-12-20, including the same day's revision for los's `split_delivery` and the check of `post_message`'s `thread_ts` that followed Phase 2a's measurement)
+> Status: Approved (2026-12-20, including the same day's revision for los's `split_delivery`, the check of `post_message`'s `thread_ts` that followed Phase 2a's measurement, and the Phase 2b revision taking sleep out of the premises)
 > Components and the reasons for decisions: [architecture](architecture.md)
 
 Per component: inputs, outputs, procedure, bounds, handling of errors and hostile input, and tests. What decides a test's expected result is never taken from the implementation, but from the RFCs, Slack's documentation, the measurement record and the los contract.
@@ -256,7 +256,7 @@ A reply to a watched post that contains `<@bot>` is reported once, as a **reply*
 
 **Evidence of being alive, and the range not yet covered:**
 
-- The last time alive is the wall-clock time at which a **frame was received** from a connection (a notice, pong or greeting). It never advances by a timer. Right after waking from sleep, the process still believes its connection is alive, but no frame arrives from a dead connection, so the time stays before the sleep (independent verification finding 1).
+- The last time alive is the wall-clock time at which a **frame was received** from a connection (a notice, pong or greeting). It never advances by a timer. After the network silently drops and until the process notices, it still believes its connection is alive, but no frame arrives from a dead connection, so the time stays before the drop (independent verification finding 1).
 - The start of the range not yet covered (`uncovered_since`) is kept apart from the last time alive (`coverage.json`, §4.7).
   - When a connection is found dead, or the process starts: if `uncovered_since` is empty, set it to the last time alive. If not empty (an earlier reading-again did not finish), leave it.
   - When the delivery queue is full and a notice is not acknowledged (§6.1): set `uncovered_since` to the earlier of itself and that notice's time.
@@ -324,7 +324,7 @@ A file that cannot be read or has the wrong shape is set aside with `.broken-<ti
 ### 5.3 Liveness
 
 - Ping every 30 seconds. If neither a pong nor any other frame arrives within 15 seconds, the connection is dead. If nothing at all arrives for 60 seconds, it is dead.
-- A dead connection's TCP is closed and a new one opened. After waking from sleep, timers run late by the time they were stopped, and the first ping finds the connection dead (architecture §5.3).
+- A dead connection's TCP is closed and a new one opened. When the network silently drops, the connection is found dead 15 seconds after the next ping (architecture §5.3).
 
 ### 5.4 The Socket Mode contract
 
@@ -343,7 +343,7 @@ A file that cannot be read or has the wrong shape is set aside with `.broken-<ti
 
 When another connection of the same app (another watch) exists, each notice reaches only one connection (measurement M2d), and our stimuli go missing. los tells the supervisor at once on `split_delivery`, so it is sent only when the cause can be named with certainty (los design §11.1; the user's judgement that "a notification that does not grasp the error accurately does harm").
 
-- **Own connections:** the connections this process has open (2 during a refresh), plus connections lost without completing the closing procedure less than T minutes ago. Slack may keep counting a dead connection for a while (right after waking from sleep, for example). T is decided by measurement in Phase 2b (measurement M7; until then, 10 minutes).
+- **Own connections:** the connections this process has open (2 during a refresh), plus connections lost without completing the closing procedure less than T minutes ago. Slack may keep counting a dead connection for a while (after the network silently drops, for example). T is decided by measurement in Phase 2b (measurement M7; until then, 10 minutes).
 - **Excess:** `hello`'s `num_connections` minus own connections.
 - **Suspicion:** if the excess is 1 or more, nothing is sent yet. `uncovered_since` is set to the earlier of itself and the time of the last `hello` whose excess was 0 (notices taken by the other connection are after that). A checking connection is opened 5 minutes later.
 - **Checking connection:** like a `disconnect` refresh, open a new connection, receive `hello`, close the old one. It does not count as a break for the clearing condition of reading again.
@@ -421,7 +421,7 @@ Written means delivered. Standard input is not read. On SIGINT or SIGTERM, send 
 | wsclient | The handshake's `Sec-WebSocket-Accept` (RFC 6455 §1.3 example: `dGhlIHNhbXBsZSBub25jZQ==` → `s3pPLMBiTxaQ9kYGzzhZRbK+xOo=`), the frame examples (§5.7 "Hello": single, masked, fragmented, ping), 64-bit length, reserved bits, bounds, UTF-8 | RFC 6455 |
 | wsclient | Goroutines do not grow against a peer that fills the writer's queue (a server that does not read) | Knowledge |
 | socketmode | Against a fake Socket Mode server (a WebSocket server inside the test): greeting, when the acknowledgement is sent (after the queue write), `disconnect` refresh (`num_connections: 2` during a refresh is not taken as a split), split notices (§5.6: one excess sends nothing; confirmed by a checking connection, then `split_delivery`; connections lost without closing count as own for T; excess 0 gives `ok: true` and reading again; no `ok: true` while another fault remains), a peer that never pongs, closing (from the server, from our side), reconnection intervals (fake clock) | Slack documentation, RFC 6455 §5.5.1 and §7.1, measurement M2 |
-| socketmode, catchup | **The connection dies while the process lives:** the fake server silently drops the connection (no reading, no writing) and the fake wall clock jumps 10 minutes (standing in for sleep). `alive.json` keeps the time before the drop, the reading-again start is before it, and a reply placed in the fake Slack meanwhile arrives | This document §4.5, RFP success criterion 3 |
+| socketmode, catchup | **The connection dies while the process lives:** the fake server silently drops the connection (no reading, no writing) and the fake wall clock jumps 10 minutes (the time the network was silently down). `alive.json` keeps the time before the drop, the reading-again start is before it, and a reply placed in the fake Slack meanwhile arrives | This document §4.5, RFP success criterion 3 |
 | catchup | When a reading-again is cut off, a notice went unacknowledged because the queue was full, or notices were held before the first `watch`, `uncovered_since` is not cleared and the next reading-again includes that range. A reading-again that fails while the connection lives is restarted after an interval. While the queue is full, reading again waits and does not add reaction pairs to the set. A `disconnect` refresh does not break the clearing condition | This document §4.5 |
 | events | With the frame shapes of measurement M2a (IDs replaced with fakes) as input: sorting, dropping the bot's own posts, a mention's two notices, duplicate `event_id`, a reply containing a mention | Measurements M2a and M2b |
 | catchup | Against a fake Slack: the range start, replies and reactions of watched posts, the difference of reaction pairs, channels and DMs, mentions in threads, the 40-a-minute rate (fake clock), the 7-day boundary, the first run, the bot's own posts made while stopped (jsonl) | This document §4.5 |
