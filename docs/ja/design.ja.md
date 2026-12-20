@@ -1,7 +1,7 @@
 # 詳細設計：slack-bot-mcp
 
 > Status: Approved（2026-12-20。同日、los の `split_delivery` を受けた改訂と、段 2a の実測を受けた `post_message` の `thread_ts` の確かめと、段 2b でスリープを前提から外した改訂と、接続の TLS を 1.3 だけにした改訂も承認。リリースの前の独立の検証を受けた改訂のうち、`link_disabled` から戻ったときに `health` を 1 分待って戻す決まりと、Windows 版を配らないことも承認）
-> 改訂（v0.2.0、2026-12-20 承認。設計の独立の検証 2 回と実測 M10 を受けた直しを含む）：`search_joined` がスレッドの返事も探し、投稿した人で絞れ、上限を上げて時間で区切る。チャンネルの参加者を返す `list_members` を足し、`get_user` の名前を `profile` から読む（2026-12-20、利用者の依頼。実測 M8・M9）。
+> 改訂（v0.2.0、2026-12-20 承認。設計の独立の検証 2 回と実測 M10 を受けた直しを含む。実装の独立の検証を受けた追記は承認待ち：`channels` の重なり・読めないチャンネル・一覧の途中で止まったとき・`list_members` の 50 秒が呼び出し全体にかかること）：`search_joined` がスレッドの返事も探し、投稿した人で絞れ、上限を上げて時間で区切る。チャンネルの参加者を返す `list_members` を足し、`get_user` の名前を `profile` から読む（2026-12-20、利用者の依頼。実測 M8・M9）。
 > 部品と判断の理由：[アーキテクチャ](architecture.ja.md)
 
 部品ごとに、入力・出力・手順・上限・誤りと悪意のある入力の扱い・試験を書く。試験の「答えを決めるもの」は、実装から取らず、RFC・Slack の文書・実測の記録・los の約束から取る。
@@ -186,7 +186,9 @@ app_token = "xapp-…"              # watch に使うときだけ
   - `message_ts` を渡すと、その 1 件の `text` を `text_offset`（既定 0）から 16,000 文字返し、続きがあれば `next_offset` を付ける。チャンネルの投稿も、`thread_ts` に同じ `ts` を渡せば読める。`message_ts` と `limit`・`cursor` は一緒に渡せず、`text_offset` は `message_ts` と一緒のときだけ受ける（`invalid_arguments`）。
 - **`search_joined`** `{query?, user?, channels?, days?, limit?, max_seconds?}`
   - `query` は 1〜200 文字。大文字小文字を区別しない部分一致（Unicode の小文字にそろえて比べる）。`user` は投稿した人の ID（`get_user` と同じ形）で、その人の投稿だけにする。`query` と `user` の少なくとも一方が要り（無ければ `invalid_arguments`）、両方あれば両方に当たるものだけ。`user` で絞るときは、`subtype` の無い投稿と `thread_broadcast`・`file_share` だけを残す（入退室・トピックや目的の変更・ピン留めなどの知らせは、`user` を持っていても投稿ではない）。`bot_id` だけを持つ投稿（Webhook・ワークフロー）は `user` では見つからない（説明に書く）。
-  - `channels` は 20 個まで。省けば、ボットが入っているチャンネルと DM のうち、一覧の権限（`…:read`）と読む権限（`…:history`）の両方がある種類のものすべて（`users.conversations`。アーカイブされたものは除く）。読む権限だけがある種類は探さず、`note` でその種類を伝える（`channels` で名指せば読める）。Slackbot（`USLACKBOT`）との DM も除く。一覧には出るが、ボットのトークンでは読めない（段 3 の確かめ）。
+  - `channels` は 20 個まで。省けば、ボットが入っているチャンネルと DM のうち、一覧の権限（`…:read`）と読む権限（`…:history`）の両方がある種類のものすべて（`users.conversations`。アーカイブされたものは除く）。読む権限だけがある種類は探さず、`note` でその種類を伝える（`channels` で名指せば読める）。Slackbot（`USLACKBOT`）との DM も除く。一覧には出るが、ボットのトークンでは読めない（段 3 の確かめ）。同じチャンネルが `channels` に 2 度あれば、1 度だけ読む。
+  - 一覧に出たチャンネルが `not_in_channel`・`missing_scope` で読めないとき（一覧の後にボットが外された、読めない種類）は、飛ばして続け、その数を `note` に書く。読んだチャンネルの数（`scanned`）には入れない。名指したチャンネルが読めないときは誤りとして返す。
+  - チャンネルの一覧を読む途中で上限や `rate_limited` に当たったら、どのチャンネルも探さずに `incomplete` を返し、そのことを `note` に書く（`channels_unread` は空なので、`note` が無いと何も探していないことが分からない）。
   - `days` は 1〜30、既定 7。`limit` は 1〜100、既定 20。`max_seconds` は 10〜600、既定 50。
   - **スレッドの返事も探す。** 次の 2 段を、この順に行う。
     1. **チャンネルの段：** チャンネルごとに、履歴（`conversations.history`）を `days` の範囲で最後まで読み、照らす。一致が `limit` 件そろっても、チャンネルの中で止めない（後に読む古い親に、新しい返事がありうるため）。この段が使えるのは、下の上限のそれぞれ半分まで（呼び出しの上限の半分・投稿 10,000 件・`max_seconds` の半分）。当たったら、読み終えていないチャンネルを `channels_unread` に入れて、次の段へ進む（1 つの忙しいチャンネルが、スレッドの分まで使い切らないように）。
@@ -212,7 +214,7 @@ app_token = "xapp-…"              # watch に使うときだけ
   - ボットが入っていない会話は `not_in_channel` で断る。入っているかは、`search_joined` と同じ `users.conversations` の一覧（一覧の権限がある種類）で決める。ボットのトークンの `conversations.members` は、ボットが入っていない公開チャンネルにも答える（実測 M10）ので、断らなければワークスペース全体の名簿が読めてしまう。一覧の権限が無い種類は、入っているかを確かめられないので断る。`conversations.info` の `is_member` は DM に付かない（実測 M10）ので使わない。
   - `conversations.members`（`limit` のとおり）で ID を読む。ID は `get_user` の形（`[UW]` で始まる英大文字と数字）と照らし、合わないものは入れない。
   - `ids_only` でなければ、1 人ずつ `users.info` で `get_user` と同じ形にする（窓は §2.2）。削除された人は除き、ボット（`is_bot` と Slackbot。ボット自身も一覧に入る。実測 M9）は `include_bots` のときだけ載せる。除いた数を `omitted`（`deleted`・`bots`・形の合わない ID の `malformed`）に書く。`ids_only` のときは、形の合わない ID のほかは何も除かず、ID だけを返す（公式の Slack MCP と同じ）。
-  - 1 人の `users.info` が失敗したら（`user_not_found` など）、その人を `{"id", "unresolved": true}` として返して続ける。時間の上限（50 秒）に当たるか `rate_limited` になったら、残りの人も `unresolved` で返し、`note` に書く。`unresolved` の人は、除く対象かが分からないので除かずに返す（ボット自身のこともある）。
+  - 1 人の `users.info` が失敗したら（`user_not_found` など）、その人を `{"id", "unresolved": true}` として返して続ける。時間の上限（50 秒）に当たるか `rate_limited` になったら、残りの人も `unresolved` で返し、`note` に書く。50 秒は呼び出しの初めから数え、入っているかの確かめと参加者の読み出しにもかかる（nagent の 60 秒の中で答えるため）。確かめか読み出しの途中で当たったら、誤りを返す。`unresolved` の人は、除く対象かが分からないので除かずに返す（ボット自身のこともある）。
   - 結果：`members`、`next_cursor`（Slack が付けたとき）。除いた後のページが空でも、`next_cursor` があれば続きがある（除く前でも空のことがある。実測 M9）。説明に書く。
   - 説明に書く：表示名は各人が付け、同じ名前が何人もありうるし、ほかの人やボットも名乗れる。人は ID で決め、氏名・ユーザー名・ボットかを見比べ、迷えば尋ねる。
 - **`upload_file`** `{work_dir, path, channel, thread_ts?, title?, initial_comment?}`
