@@ -1,6 +1,6 @@
 # 詳細設計：slack-bot-mcp
 
-> Status: Approved（2026-12-20。同日、los の `split_delivery` を受けた改訂と、段 2a の実測を受けた `post_message` の `thread_ts` の確かめと、段 2b でスリープを前提から外した改訂と、接続の TLS を 1.3 だけにした改訂も承認）
+> Status: Approved（2026-12-20。同日、los の `split_delivery` を受けた改訂と、段 2a の実測を受けた `post_message` の `thread_ts` の確かめと、段 2b でスリープを前提から外した改訂と、接続の TLS を 1.3 だけにした改訂も承認。リリースの前の独立の検証を受けた改訂のうち、`link_disabled` から戻ったときに `health` を 1 分待って戻す決まりと、Windows 版を配らないことも承認）
 > 部品と判断の理由：[アーキテクチャ](architecture.ja.md)
 
 部品ごとに、入力・出力・手順・上限・誤りと悪意のある入力の扱い・試験を書く。試験の「答えを決めるもの」は、実装から取らず、RFC・Slack の文書・実測の記録・los の約束から取る。

@@ -1,6 +1,6 @@
 # Detailed design: slack-bot-mcp
 
-> Status: Approved (2026-12-20, including the same day's revision for los's `split_delivery`, the check of `post_message`'s `thread_ts` that followed Phase 2a's measurement, and the Phase 2b revisions taking sleep out of the premises and requiring TLS 1.3 for the connection)
+> Status: Approved (2026-12-20, including the same day's revision for los's `split_delivery`, the check of `post_message`'s `thread_ts` that followed Phase 2a's measurement, and the Phase 2b revisions taking sleep out of the premises and requiring TLS 1.3 for the connection; of the revisions after the independent verification before release, also the rule that `health` waits a minute before recovering from `link_disabled`, and shipping no Windows build)
 > Components and the reasons for decisions: [architecture](architecture.md)
 
 Per component: inputs, outputs, procedure, bounds, handling of errors and hostile input, and tests. What decides a test's expected result is never taken from the implementation, but from the RFCs, Slack's documentation, the measurement record and the los contract.
