@@ -4,10 +4,11 @@
 
 Slack for an AI agent as its own bot (Go, single binary, module
 `github.com/nlink-jp/slack-bot-mcp`, chatops-series). `mcp` is an MCP server
-over stdio that posts, reads and looks up as the bot; `watch` is a Socket Mode
-connector that reports replies and reactions to watched posts in the los
-connector contract (mentions, DMs and the JSON-lines form are Phase 3). One Slack app per agent; the
-connector holds both tokens and never writes.
+over stdio that posts, reads, searches, sends files and looks up as the bot;
+`watch` is a Socket Mode connector that reports replies and reactions to
+watched posts, mentions and DMs, in the los connector contract or as JSON
+Lines. One Slack app per agent; the connector holds both tokens and never
+writes.
 
 Requirements `docs/ja/slack-bot-mcp-rfp.ja.md`, design
 `docs/ja/architecture.ja.md` and `docs/ja/design.ja.md`, plan
@@ -30,20 +31,23 @@ go run -tags measure ./work/fakesup -profile <name> -work <abs dir> -post # real
 
 ```
 main.go                 cmd.Execute()
-cmd/                    the command line (stdlib flag; flags read anywhere), --version, profile, doctor, mcp
+cmd/                    the command line (stdlib flag; flags read anywhere), --version, profile, doctor [--socket], mcp, watch
 internal/config/        settings file: search order, mode 600, strict TOML, profiles; token decision and shape
 internal/term/          reading a token with the terminal's echo off (darwin, linux)
 internal/manifest/      the bundled Slack app manifest (go:embed) and its bot scopes
 internal/slackapi/      Web API: the Reader and its read methods; internal/core makes the calls
 internal/slackapi/writer/ the Writer and the write methods (only cmd and tools may import it)
 internal/toolerr/       the tools' error codes and their table; Slack errors to codes
-internal/tools/         the MCP tools, registered by the token's permissions; bounds and cursors
+internal/tools/         the MCP tools, registered by the token's permissions; bounds and cursors;
+                        upload_file's file checks (pathguard, then again on the opened file: fileopen_*.go)
 internal/wsclient/      RFC 6455 client side (handshake, frames, close, ping); wstest is a test server
-internal/socketmode/    Socket Mode: open, hello, ack, disconnect switching, backoff, split detection (§5.6)
-internal/events/        sorting events into replies and reactions; dedup keys; Slack ID and ts shapes
+internal/socketmode/    Socket Mode: open, hello, ack, disconnect switching, backoff, split detection (§5.6); Probe for doctor
+internal/events/        sorting events into replies, reactions, mentions and DMs; dedup keys; Slack ID and ts shapes
 internal/state/         the state directory: whole-file writes at 0600, broken files set aside, lock, los queue
 internal/sink/los/      the los contract: stimulus/health out, ack/reject/watch in, queue until answered
-internal/catchup/       reading watched posts back after a gap, 40 calls a minute; reported reaction pairs
+internal/sink/jsonl/    the JSON Lines form: a line a notice, delivered once written
+internal/catchup/       reading back after a gap, 40 calls a minute: watched posts, reported reaction pairs,
+                        mentions and DMs in the bot's conversations (conversations.go)
 internal/watch/         ties them together: the range that may have been missed and when it closes
 work/probe/             the design phase's measurement probe (not part of the product)
 work/measure/           measurements and the end-to-end check (build tag measure; real Slack)
@@ -79,3 +83,14 @@ work/fakesup/           a fake los supervisor for checking the watch on real Sla
 - Nothing is sent on a connection after this side's Close; an event arriving
   then cannot be acknowledged and opens the range instead.
 - The Mac it runs on is not put to sleep: gaps are restarts and network drops.
+- A mention inside a thread that began before a gap cannot be read back
+  (architecture §5.4); only thread parents newer than the gap's start and
+  threads with a `latest_reply` after it are read.
+- `upload_file` checks the path with pathguard, then asks the system where
+  the opened file really is (F_GETPATH on macOS, /proc/self/fd on Linux) and
+  checks that again: a folder swapped for a link in between is caught. A
+  test swaps one through `betweenCheckAndOpen`.
+- The upload URL gets the file only when it is https on `files.slack.com`,
+  without the token and without following a redirect (`writer.Upload`).
+- The `action_token` is a credential of the person who wrote the message: it
+  is passed through to `search_slack` and never logged.

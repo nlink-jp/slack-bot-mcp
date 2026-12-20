@@ -48,6 +48,8 @@ slack-bot-mcp doctor --profile <名前>
 
 設定ファイルと各トークンをどこから読んだか、Slack がボットのトークンを受け付けるか（ワークスペースとボットの名前）、同梱のマニフェストの権限のうちトークンに無いものと、そのために見えなくなる道具、エージェントに見える道具を示します。トークンは表示しません。確かめに失敗すると終了コード 1 で終わります。
 
+`doctor --socket` は、接続用のトークンで Socket Mode の接続を 1 本開き、Slack がアプリの接続をいくつと数えているかを示します。2 以上なら、見張りが動いているか、閉じて間もない接続があります。既定で行わないのは、開いている間、アプリの知らせの一部がこの接続に届きうるからです（受け取りの返事をしないので、Slack はほかの接続へ送り直します）。
+
 ## MCP サーバとして使う
 
 MCP クライアントに、コマンド `slack-bot-mcp mcp --profile <名前>`（stdio）を登録します。Claude Code では次のとおりです。
@@ -66,15 +68,20 @@ claude mcp add slack-bot -- /path/to/slack-bot-mcp mcp --profile <名前>
 | `add_reaction` | `reactions:write` | 絵文字の名前で反応を付ける。付け済みでも誤りにしない。 |
 | `read_channel` | `channels:history`・`groups:history`・`im:history` のどれか | チャンネルの投稿を新しい順に読む。スレッドの返事は含まない。 |
 | `read_thread` | 同じ | スレッドを古い順に読む。`message_ts` で長い 1 件を 16,000 文字ずつ読む。 |
+| `search_joined` | `…:history` と `…:read` の権限を 1 つずつ | ボットのいるチャンネルと DM から、文字（大文字小文字は区別しない）を探す。過去 1〜30 日（既定 7 日）、新しい順。スレッドの返事は探さない。Slack の呼び出し 40 回か投稿 5,000 件で止め、読み終えていないチャンネルを示す（`incomplete`）。 |
+| `search_slack` | `search:read.public` | 話しかけや DM に付いてきた `action_token`（見張りが渡す）で、Slack 自身の検索をワークスペースにかける。そのメッセージから 20〜30 分ほど使え、その人が見られる公開チャンネルの中を探す。 |
 | `list_channels` | `channels:read`・`groups:read`・`im:read` のどれか | ボットのいるチャンネルと DM の一覧。 |
 | `get_user` | `users:read` | 利用者 ID で人かボットを調べる。 |
+| `upload_file` | `files:write` | エージェントの作業ディレクトリのファイル（50 MiB まで）を、チャンネルかスレッドに送る。資格情報の置き場所・このサーバの設定と状態のディレクトリの中のファイルと、リンクは断る。 |
 | `get_usage` | 不要 | 全体の説明と誤りの表。 |
 
 投稿の文は 4,000 文字で切り（`text_truncated`）、他人が書いたそれ以外の文字列は 300 文字で切り（`truncated_fields`）、結果は 256 KiB までにします（`omitted`）。道具が読む文は他人が書いたものなので、データとして扱うようエージェントに伝えています。
 
+`upload_file` は、エージェントの作業ディレクトリの絶対パス `work_dir`（ランタイムが名指すこともできます）と、その中の `path` を受けます。ファイルはトークンを付けずに Slack の受け口（`files.slack.com`）へ送り、リダイレクトはたどりません。
+
 ## los のコネクタとして使う
 
-`watch --format los` は los の入力のコネクタです。los が名指した投稿への返事と反応を、los のコネクタの約束（los 設計 §11.1）で送ります。労働者の設定に、ボットが投稿に使う手段を `means` に書いて登録します。
+`watch --format los` は los の入力のコネクタです。los が名指した投稿への返事と反応、ボットへの話しかけ（メンション）と DM を、los のコネクタの約束（los 設計 §11.1）で送ります。労働者の設定に、ボットが投稿に使う手段を `means` に書いて登録します。
 
 ```toml
 [[connectors]]
@@ -84,12 +91,35 @@ keys = ["<ボットの鍵>", "<接続用の鍵>"]
 means = "<手段>"
 ```
 
-- `--means` は手段の名前です（小文字・数字・`_`・`-`、64 文字まで。既定は `slack`）。種類は `<手段>.reply` と `<手段>.reaction` で、los は、登録でその手段を名指したコネクタからだけ受けます。**`means` を書かないと、los は見張る投稿を知らせてこないので、返事も反応も届きません。**
+- `--means` は手段の名前です（小文字・数字・`_`・`-`、64 文字まで。既定は `slack`）。種類は `<手段>.reply`・`<手段>.reaction`・`<手段>.mention`・`<手段>.dm` で、los は、登録でその手段を名指したコネクタからだけ受けます。**`means` を書かないと、los は見張る投稿を知らせてこないので、返事も反応も届きません**（話しかけと DM は届きます）。
+- 話しかけと DM には、Slack が付けてきたときは `action_token` を添えます（`search_slack` に使います）。ボットが見張るスレッドの中の話しかけは、話しかけではなく返事として送ります。
 - トークンは両方要ります。接続用のトークンで Socket Mode の接続を開き、ボットのトークンで、途切れていた間の分を読み直します。見張りは Slack に書きません。
 - 状態は los が渡す `LOS_STATE_DIR` に置きます。錠をかけるので、同じディレクトリで 2 つ目の見張りは起動しません。
-- 再起動や回線の断の後は、最後に Slack から受け取った時刻の少し前から、見張る投稿を読み直します（7 日前まで）。同じ返事が 2 度届くことがありますが、los が重複の鍵でまとめます。
+- 再起動や回線の断の後は、最後に Slack から受け取った時刻の少し前から、7 日前までを読み直します。見張る投稿と、ボットのいるチャンネルと DM の話しかけと DM です。同じメッセージが 2 度届くことがありますが、los が重複の鍵でまとめます。**途切れる前に始まったスレッドの中の話しかけは、読み直せません**（古いスレッドをすべて読まずに見つける方法を Slack が用意していないため）。
 - **Slack のアプリ 1 つに、見張りは 1 つにしてください。** Slack は 1 つの知らせを、アプリの接続のどれか 1 本にだけ送るので、2 つ目の見張り（同じアプリを使うほかの Socket Mode の道具も）が一部を取ってしまいます。確かめてそうと分かると、見張りは `health` の `split_delivery` を送り、ほかの接続が無くなれば `ok: true` を送ります。
 - 標準入力が閉じたら、WebSocket の閉じる手順で接続を閉じて終わります。
+
+## JSON Lines の見張りとして使う
+
+`watch --format jsonl` は、知らせを 1 つにつき JSON を 1 行、標準出力に書きます。ほかの道具から使うための形です。ボット自身の投稿（7 日以内のもの）への返事と反応、話しかけと DM を送ります。
+
+```bash
+slack-bot-mcp watch --format jsonl --profile <名前> [--state-dir <パス>]
+```
+
+```json
+{"type":"mention","channel":"C…","ts":"…","user":"U…","text":"…","action_token":"…","dedup_key":"msg:C…:…","occurred_at":"…"}
+{"type":"reply","channel":"C…","ts":"…","thread_ts":"…","user":"U…","text":"…","dedup_key":"msg:C…:…","occurred_at":"…"}
+{"type":"reaction","channel":"C…","item_ts":"…","user":"U…","reaction":"+1","dedup_key":"reaction:…","occurred_at":"…"}
+{"type":"warning","reason":"split_delivery","num_connections":2,"own_connections":1}
+{"type":"warning_cleared","reason":"split_delivery"}
+{"type":"gap","from":"…","to":"…","reason":"older_than_7_days"}
+```
+
+- `type` は `reply`・`reaction`・`mention`・`dm`・`warning`・`warning_cleared`・`gap` のどれかです。書いた行は届いたものとみなします。標準入力は読みません。
+- 状態（ボット自身の投稿、最後に Slack から受け取った時刻）は `--state-dir` に置きます。既定は `~/Library/Application Support/slack-bot-mcp/state/<プロファイル>` です（トークンを環境変数で渡したときは `env`）。
+- `gap` は、読み直さなかった 7 日より前の範囲を示します。
+- SIGINT・SIGTERM で、閉じる手順で接続を閉じて終わります。
 
 ## ビルド
 

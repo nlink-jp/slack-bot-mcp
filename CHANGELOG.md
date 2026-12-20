@@ -13,16 +13,28 @@ All notable changes to this project are documented here. The format follows
   showing them.
 - The bundled Slack app manifest.
 - `mcp`: the MCP tools `post_message`, `update_message`, `delete_message`,
-  `add_reaction`, `read_channel`, `read_thread`, `list_channels`, `get_user`
-  and `get_usage`, each shown only when the bot token has its permission.
+  `add_reaction`, `read_channel`, `read_thread`, `search_joined`,
+  `search_slack`, `list_channels`, `get_user`, `upload_file` and
+  `get_usage`, each shown only when the bot token has its permission.
   Results are bounded (4,000 characters a message text, 300 other strings,
   256 KiB a result). `post_message` refuses a `thread_ts` that names no
-  message in the channel.
+  message in the channel. `search_joined` stops at 40 calls or 5,000
+  messages and names what it did not read; `search_slack` takes the
+  `action_token` of a mention or DM; `upload_file` refuses credential files,
+  this server's settings and state, and links, and sends the file to
+  `files.slack.com` without the token.
 - `watch --format los [--means <name>]`: a los input connector over Socket
-  Mode (TLS 1.3 only) that reports replies and reactions to the posts los names, holds each
+  Mode (TLS 1.3 only) that reports replies and reactions to the posts los
+  names, mentions of the bot and DMs to it (with their `action_token`), holds each
   stimulus in a queue on disk until los answers it, reads watched posts back
-  after a restart or a dropped network (up to 7 days), and sends `health`
+  after a restart or a dropped network (up to 7 days) along with the
+  mentions and DMs in the bot's conversations, and sends `health`
   (`auth`, `unreachable`, `rate_limited`, `bad_response`, `split_delivery`).
+- `watch --format jsonl [--state-dir <path>]`: the same notices as JSON
+  Lines on standard output, for the bot's own posts of the last 7 days, with
+  `warning` lines for a split delivery and `gap` for a range not read back.
 - `doctor`: where the settings and tokens were read from, whether Slack
   accepts the bot token, the permissions missing from the manifest and the
   tools they hide.
+- `doctor --socket`: opens one Socket Mode connection with the connection
+  token and prints how many connections Slack counts for the app.
