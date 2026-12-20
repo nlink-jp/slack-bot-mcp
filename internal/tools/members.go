@@ -18,6 +18,9 @@ const (
 	MembersSeconds = 50
 )
 
+// membersBound is MembersSeconds; a test shortens it.
+var membersBound = MembersSeconds * time.Second
+
 type membersArgs struct {
 	Channel     string  `json:"channel"`
 	Limit       *int    `json:"limit"`
@@ -49,6 +52,11 @@ const emptyPageNote = "this page is empty after leaving people out, but there is
 // listMembers returns the members of a conversation the bot is in (design
 // §3.4).
 func (h *handlers) listMembers(ctx context.Context, a membersArgs) (any, error) {
+	// The bound covers the whole call, the check of membership and the
+	// read of members included, so that the answer comes inside an agent
+	// runtime's minute.
+	own, cancel := context.WithTimeout(ctx, membersBound)
+	defer cancel()
 	if err := checkChannel("channel", a.Channel); err != nil {
 		return nil, err
 	}
@@ -67,7 +75,7 @@ func (h *handlers) listMembers(ctx context.Context, a membersArgs) (any, error) 
 	// conversations.members answers even for a public channel the bot is
 	// not in (measurement M10): refuse any conversation it is not in.
 	joined, _, err := h.joinedChannels(func(m slackapi.Method, args slackapi.Args) (*slackapi.Response, error) {
-		return h.slack.Read.Call(ctx, m, args)
+		return h.slack.Read.Call(own, m, args)
 	}, false)
 	if err != nil {
 		return nil, toolerr.FromSlack(err)
@@ -78,7 +86,7 @@ func (h *handlers) listMembers(ctx context.Context, a membersArgs) (any, error) 
 
 	args := slackapi.Args{"channel": a.Channel, "limit": limit}
 	setIf(args, "cursor", cursor)
-	resp, err := h.slack.Read.Call(ctx, slackapi.ConversationsMembers, args)
+	resp, err := h.slack.Read.Call(own, slackapi.ConversationsMembers, args)
 	if err != nil {
 		return nil, toolerr.FromSlack(err)
 	}
@@ -106,8 +114,6 @@ func (h *handlers) listMembers(ctx context.Context, a membersArgs) (any, error) 
 			out.Members = append(out.Members, id)
 		}
 	} else {
-		own, cancel := context.WithTimeout(ctx, MembersSeconds*time.Second)
-		defer cancel()
 		cut := false
 		for _, id := range ids {
 			if cut {

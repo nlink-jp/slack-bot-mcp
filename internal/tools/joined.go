@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -73,6 +74,9 @@ type errCap struct{ reason string }
 
 func (e errCap) Error() string { return e.reason }
 
+// searchSecond is one of max_seconds' seconds; a test shortens it.
+var searchSecond = time.Second
+
 // searchCallCap is the call bound for max_seconds: what the window lets
 // search_joined hold before its deadline, at most MaxSearchCalls (§3.4).
 func searchCallCap(maxSeconds int) int {
@@ -105,7 +109,11 @@ type joinedSearch struct {
 	sorted  bool
 	parents []parent
 	skipped int
-	scanned scanned
+	// channelsSkipped counts listed channels that could not be read;
+	// listCut is set when the list of channels was not read to its end.
+	channelsSkipped int
+	listCut         bool
+	scanned         scanned
 }
 
 // searchJoined reads the history and the thread replies of the bot's
@@ -151,13 +159,18 @@ func (h *handlers) searchJoined(ctx context.Context, a joinedArgs) (any, error) 
 
 	s := &joinedSearch{h: h, caller: ctx, want: strings.ToLower(query), user: user, limit: limit,
 		callCap: searchCallCap(maxSeconds), seen: map[string]bool{}}
-	own, cancel := context.WithTimeout(ratewin.WithClass(ctx, ratewin.Search), time.Duration(maxSeconds)*time.Second)
+	own, cancel := context.WithTimeout(ratewin.WithClass(ctx, ratewin.Search), time.Duration(maxSeconds)*searchSecond)
 	defer cancel()
-	half, cancelHalf := context.WithTimeout(own, time.Duration(maxSeconds)*time.Second/2)
+	half, cancelHalf := context.WithTimeout(own, time.Duration(maxSeconds)*searchSecond/2)
 	defer cancelHalf()
 
 	named := len(a.Channels) > 0
-	channels := a.Channels
+	var channels []string
+	for _, c := range a.Channels {
+		if !slices.Contains(channels, c) {
+			channels = append(channels, c) // each channel is read once
+		}
+	}
 	var unlisted []string
 	if !named {
 		if err := s.gone(); err != nil {
@@ -185,6 +198,7 @@ func (h *handlers) searchJoined(ctx context.Context, a joinedArgs) (any, error) 
 				return nil, toolerr.FromSlack(err)
 			}
 			s.reason = r
+			s.listCut = true
 			return s.result(nil, nil, unlisted)
 		}
 	}
@@ -198,13 +212,16 @@ func (h *handlers) searchJoined(ctx context.Context, a joinedArgs) (any, error) 
 			unreadChannels = append(unreadChannels, channels[i:]...)
 			break
 		}
-		done, err := s.readChannel(half, ch, oldest, named)
+		state, err := s.readChannel(half, ch, oldest, named)
 		if err != nil {
 			return nil, err
 		}
-		if done {
+		switch state {
+		case channelRead:
 			s.scanned.Channels++
-		} else {
+		case channelSkipped:
+			s.channelsSkipped++
+		default:
 			unreadChannels = append(unreadChannels, ch)
 		}
 	}
@@ -246,17 +263,24 @@ func (h *handlers) searchJoined(ctx context.Context, a joinedArgs) (any, error) 
 	return s.result(unreadChannels, unreadThreads, unlisted)
 }
 
+// What became of a channel in the channel stage.
+const (
+	channelRead = iota
+	channelUnread
+	channelSkipped
+)
+
 // readChannel reads one channel's history over the range in the channel
-// stage. done is false when a bound stopped it.
-func (s *joinedSearch) readChannel(stage context.Context, ch, oldest string, named bool) (bool, error) {
+// stage: to its end, cut by a bound, or skipped.
+func (s *joinedSearch) readChannel(stage context.Context, ch, oldest string, named bool) (int, error) {
 	cursor := ""
 	for {
 		if err := s.gone(); err != nil {
-			return false, err
+			return channelUnread, err
 		}
 		if r := s.channelCap(stage); r != "" {
 			s.setReason(r)
-			return false, nil
+			return channelUnread, nil
 		}
 		args := slackapi.Args{"channel": ch, "limit": min(searchPage, MaxSearchMessages/2-s.read), "oldest": oldest}
 		setIf(args, "cursor", cursor)
@@ -264,21 +288,21 @@ func (s *joinedSearch) readChannel(stage context.Context, ch, oldest string, nam
 		if err != nil {
 			r, fatal := s.stop(stage, err)
 			if fatal != nil {
-				return false, fatal
+				return channelUnread, fatal
 			}
 			if r != "" {
 				s.setReason(r)
-				return false, nil
+				return channelUnread, nil
 			}
 			var se *slackapi.Error
 			if !named && errors.As(err, &se) && (se.Kind == slackapi.KindNotInChannel || se.Kind == slackapi.KindMissingScope) {
-				return true, nil // a channel listed a moment ago and gone, or a kind not readable
+				return channelSkipped, nil // a channel listed a moment ago and gone, or a kind not readable
 			}
-			return false, toolerr.FromSlack(err)
+			return channelUnread, toolerr.FromSlack(err)
 		}
 		var hist history
 		if err := resp.Decode(&hist); err != nil {
-			return false, toolerr.FromSlack(err)
+			return channelUnread, toolerr.FromSlack(err)
 		}
 		for _, m := range hist.Messages {
 			s.read++
@@ -288,7 +312,7 @@ func (s *joinedSearch) readChannel(stage context.Context, ch, oldest string, nam
 			}
 		}
 		if hist.Meta.NextCursor == "" || hist.Meta.NextCursor == cursor {
-			return true, nil
+			return channelRead, nil
 		}
 		cursor = hist.Meta.NextCursor
 	}
@@ -384,6 +408,14 @@ func (s *joinedSearch) stop(stage context.Context, err error) (string, error) {
 	var se *slackapi.Error
 	if errors.As(err, &se) && se.Kind == slackapi.KindRateLimited {
 		if se.Deadline {
+			// The stage's deadline is the earlier of the tool's and the
+			// caller's: when it is the caller's, the wait not made is the
+			// caller's, and it gets the error.
+			if cd, ok := s.caller.Deadline(); ok {
+				if sd, ok := stage.Deadline(); ok && !cd.After(sd) {
+					return "", toolerr.FromSlack(err)
+				}
+			}
 			return "time_cap", nil
 		}
 		return "rate_limited", nil
@@ -487,6 +519,12 @@ func (s *joinedSearch) result(unreadChannels []string, unreadThreads []parent, u
 	var notes []string
 	if n := unlistedNote(unlisted); n != "" {
 		notes = append(notes, n)
+	}
+	if s.listCut {
+		notes = append(notes, "the list of the bot's channels could not be read to its end, so no channel was searched: search again, or name channels")
+	}
+	if s.channelsSkipped > 0 {
+		notes = append(notes, fmt.Sprintf("%d channels could not be read (the bot left, or it may not read that kind) and were skipped", s.channelsSkipped))
 	}
 	if s.skipped > 0 {
 		notes = append(notes, fmt.Sprintf("%d threads could not be read (deleted, or the bot left the channel) and were skipped", s.skipped))

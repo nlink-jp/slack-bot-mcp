@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nlink-jp/mcptool/tooltest"
 
@@ -245,5 +246,72 @@ func TestUsersShareTheWindow(t *testing.T) {
 	defer mu.Unlock()
 	if strings.Count(strings.Join(seen, ","), "users.info") != 2 {
 		t.Fatalf("gated %v", seen)
+	}
+}
+
+// list_members' bound covers the whole call: lookups cut by it leave the
+// rest unresolved with a note, and a check of membership cut by it ends the
+// call inside the bound.
+func TestListMembersOwnTime(t *testing.T) {
+	old := membersBound
+	membersBound = 100 * time.Millisecond
+	t.Cleanup(func() { membersBound = old })
+	var mu sync.Mutex
+	blocked := "users.info"
+	gate := func(ctx context.Context, method string) error {
+		mu.Lock()
+		b := method == blocked
+		mu.Unlock()
+		if b {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	}
+	f := membersWorld([]string{"U0TEST01", "U0TEST02"}, "")
+	var out membersResult
+	result(t, tooltest.Call(t, openGate(t, f, all, gate), "list_members", `{"channel":"C0TEST01"}`), &out)
+	if got := memberIDs(out.Members); got != "U0TEST01?,U0TEST02?" || out.Note == "" {
+		t.Fatalf("members %s note %q", got, out.Note)
+	}
+	mu.Lock()
+	blocked = "users.conversations"
+	mu.Unlock()
+	start := time.Now()
+	r := tooltest.Call(t, openGate(t, f, all, gate), "list_members", `{"channel":"C0TEST01"}`)
+	if !r.IsError || time.Since(start) > time.Second {
+		t.Fatalf("a cut check of membership: error %v after %v", r.IsError, time.Since(start))
+	}
+}
+
+// The descriptions and get_usage say what design §3.4 says they must.
+func TestDescriptionsSayTheRules(t *testing.T) {
+	c := open(t, &fakeSlack{}, all)
+	tools, err := c.ListTools(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc := map[string]string{}
+	for _, tl := range tools.Tools {
+		desc[tl.Name] = tl.Description
+	}
+	for name, wants := range map[string][]string{
+		"search_joined": {"Thread replies", "whose parent is within the range", "bot_id", "max_seconds"},
+		"list_members":  {"next_cursor", "by user ID", "include_bots"},
+		"get_user":      {"by user ID", "deleted"},
+	} {
+		for _, w := range wants {
+			if !strings.Contains(desc[name], w) {
+				t.Errorf("%s's description lacks %q", name, w)
+			}
+		}
+	}
+	r := tooltest.Call(t, c, "get_usage", `{}`)
+	var b struct{ Text string }
+	json.Unmarshal(r.Content[0], &b)
+	for _, w := range []string{"40 a minute", "rate_limited", "time_cap", "decide who someone is by ID", "An empty page with next_cursor is not the end"} {
+		if !strings.Contains(b.Text, w) {
+			t.Errorf("get_usage lacks %q", w)
+		}
 	}
 }

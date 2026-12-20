@@ -211,8 +211,11 @@ func TestSearchJoined(t *testing.T) {
 	if a := f.last(t, "users.conversations"); a["types"] != "public_channel,private_channel,im" {
 		t.Errorf("listed %v", a["types"])
 	}
-	if a := f.last(t, "conversations.history"); a["oldest"] == nil || a["oldest"] == "" {
+	// oldest is days (7 by default) back from now.
+	if a := f.last(t, "conversations.history"); a["oldest"] == nil {
 		t.Errorf("history without oldest: %v", a)
+	} else if o, _ := strconv.ParseFloat(a["oldest"].(string), 64); time.Since(time.Unix(int64(o), 0)) < 7*24*time.Hour-time.Minute || time.Since(time.Unix(int64(o), 0)) > 7*24*time.Hour+time.Minute {
+		t.Errorf("oldest %v is not 7 days back", a["oldest"])
 	}
 
 	// Named channels skip the listing; limit cuts the matches.
@@ -486,9 +489,11 @@ func TestSearchJoinedSkippedThreads(t *testing.T) {
 	w.thread("C0TEST01", ts(300), "c", ts(3)+"|words")
 	w.fail["replies:C0TEST01/"+ts(100)] = "thread_not_found"
 	w.fail["replies:C0TEST01/"+ts(200)] = "not_in_channel"
+	w.thread("C0TEST01", ts(400), "d", ts(4)+"|words")
+	w.fail["replies:C0TEST01/"+ts(400)] = "channel_not_found"
 	c := open(t, w.fake(), all)
 	out := searchOK(t, c, `{"query":"words","channels":["C0TEST01"]}`)
-	if tsList(out.Messages) != "C0TEST01:"+ts(3) || out.Incomplete != nil || !strings.Contains(out.Note, "2 threads") {
+	if tsList(out.Messages) != "C0TEST01:"+ts(3) || out.Incomplete != nil || !strings.Contains(out.Note, "3 threads") {
 		t.Fatalf("found %s incomplete %+v note %q", tsList(out.Messages), out.Incomplete, out.Note)
 	}
 	w.fail["replies:C0TEST01/"+ts(300)] = "fatal_error"
@@ -607,4 +612,147 @@ func TestOtherToolsUseTheWindow(t *testing.T) {
 		t.Fatalf("gated %s", got)
 	}
 	toolError(t, tooltest.Call(t, c, "read_channel", `{"channel":"C0TEST01"}`), toolerr.CodeRateLimited)
+}
+
+// A channel named twice is read once and counted once.
+func TestSearchJoinedDuplicateChannels(t *testing.T) {
+	w := newWorld()
+	w.thread("C0TEST01", ts(100), "parent", ts(1)+"|words")
+	f := w.fake()
+	out := searchOK(t, open(t, f, all), `{"query":"words","channels":["C0TEST01","C0TEST01"]}`)
+	if f.count("conversations.history") != 1 || f.count("conversations.replies") != 1 || out.Scanned != (scanned{Channels: 1, Threads: 1, Messages: 2}) {
+		t.Fatalf("%d history, %d replies, scanned %+v", f.count("conversations.history"), f.count("conversations.replies"), out.Scanned)
+	}
+}
+
+// The caller giving up during a call to Slack is an error, though the
+// tool's own contexts end with it (§3.4).
+func TestSearchJoinedCallerGoneDuringACall(t *testing.T) {
+	w := newWorld()
+	w.history["C0TEST01"] = []string{msg(ts(1), "U0TEST01", "words")}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := w.fake()
+	hist := f.answers["conversations.history"]
+	f.answers["conversations.history"] = func(a map[string]any) string {
+		cancel()
+		time.Sleep(50 * time.Millisecond) // the client sees its ctx end
+		return hist(a)
+	}
+	srv := f.serve(t)
+	h := &handlers{slack: Slack{Read: slackapi.NewReader(token, slackapi.Options{BaseURL: srv.URL})}, scopes: scopeSet(all)}
+	q := "words"
+	out, err := h.searchJoined(ctx, joinedArgs{Query: &q, Channels: []string{"C0TEST01"}})
+	if err == nil {
+		t.Fatalf("a result after the caller gave up: %+v", out)
+	}
+}
+
+// The tool's own time: the channel stage moves on at half of max_seconds,
+// and the thread stage stops at all of it, with time_cap (§3.4).
+func TestSearchJoinedOwnTime(t *testing.T) {
+	old := searchSecond
+	searchSecond = 20 * time.Millisecond // max_seconds 10: 100 ms, then 200 ms
+	t.Cleanup(func() { searchSecond = old })
+	w := newWorld()
+	w.thread("C0TEST01", ts(100), "parent", ts(1)+"|reply words")
+	w.history["C0TEST02"] = []string{msg(ts(2), "U0TEST01", "words")}
+	block := map[string]bool{"conversations.history/C0TEST02": true}
+	var mu sync.Mutex
+	gate := func(ctx context.Context, method string) error {
+		mu.Lock()
+		b := block[method]
+		mu.Unlock()
+		if b {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	}
+	f := w.fake()
+	// The gate does not see the channel: the second history call is
+	// C0TEST02's.
+	n := 0
+	gateCh := func(ctx context.Context, method string) error {
+		if method == "conversations.history" {
+			mu.Lock()
+			n++
+			first := n == 1
+			mu.Unlock()
+			if !first {
+				return gate(ctx, method+"/C0TEST02")
+			}
+		}
+		return gate(ctx, method)
+	}
+	start := time.Now()
+	out := searchOK(t, openGate(t, f, all, gateCh), `{"query":"words","channels":["C0TEST01","C0TEST02"],"max_seconds":10}`)
+	if out.Incomplete == nil || out.Incomplete.Reason != "time_cap" || strings.Join(out.Incomplete.ChannelsUnread, ",") != "C0TEST02" || len(out.Incomplete.ThreadsUnread) != 0 {
+		t.Fatalf("half: incomplete %+v", out.Incomplete)
+	}
+	if tsList(out.Messages) != "C0TEST01:"+ts(1) {
+		t.Errorf("the thread stage did not run after half the time: found %s", tsList(out.Messages))
+	}
+	if d := time.Since(start); d > 190*time.Millisecond {
+		t.Errorf("took %v: the thread stage waited for all of max_seconds", d)
+	}
+
+	// The thread stage stops at all of max_seconds.
+	mu.Lock()
+	block = map[string]bool{"conversations.replies": true}
+	n = 0
+	mu.Unlock()
+	start = time.Now()
+	out = searchOK(t, openGate(t, f, all, gate), `{"query":"words","channels":["C0TEST01"],"max_seconds":10}`)
+	if out.Incomplete == nil || out.Incomplete.Reason != "time_cap" || len(out.Incomplete.ThreadsUnread) != 1 {
+		t.Fatalf("all: incomplete %+v", out.Incomplete)
+	}
+	if d := time.Since(start); d < 180*time.Millisecond {
+		t.Errorf("stopped after %v, before max_seconds", d)
+	}
+}
+
+// A wait refused at the caller's deadline, earlier than the tool's own, is
+// the caller's: an error, not time_cap (§2.2).
+func TestSearchJoinedCallersDeadline(t *testing.T) {
+	w := newWorld()
+	w.history["C0TEST01"] = []string{msg(ts(1), "U0TEST01", "words")}
+	srv := w.fake().serve(t)
+	gate := func(context.Context, string) error { return ratewin.ErrDeadline }
+	h := &handlers{slack: Slack{Read: slackapi.NewReader(token, slackapi.Options{BaseURL: srv.URL, Gate: gate})}, scopes: scopeSet(all)}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	q := "words"
+	if out, err := h.searchJoined(ctx, joinedArgs{Query: &q, Channels: []string{"C0TEST01"}}); err == nil {
+		t.Fatalf("a result: %+v", out)
+	}
+	// With the caller's deadline after the tool's own, it is time_cap.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel2()
+	out, err := h.searchJoined(ctx2, joinedArgs{Query: &q, Channels: []string{"C0TEST01"}})
+	if err != nil || out.(joinedResult).Incomplete == nil || out.(joinedResult).Incomplete.Reason != "time_cap" {
+		t.Fatalf("err %v out %+v", err, out)
+	}
+}
+
+// A listed channel that cannot be read is skipped with a note, and not
+// counted as scanned; a bound met while listing says no channel was
+// searched.
+func TestSearchJoinedChannelsSkippedAndListCut(t *testing.T) {
+	w := newWorld()
+	w.history["C0TEST01"] = []string{msg(ts(1), "U0TEST01", "words")}
+	w.fail["history:C0TEST02"] = "not_in_channel"
+	f := w.fake()
+	f.answers["users.conversations"] = func(map[string]any) string {
+		return `{"ok":true,"channels":[{"id":"C0TEST01"},{"id":"C0TEST02"}],"response_metadata":{"next_cursor":""}}`
+	}
+	out := searchOK(t, open(t, f, all), `{"query":"words"}`)
+	if out.Scanned.Channels != 1 || out.Incomplete != nil || !strings.Contains(out.Note, "1 channels could not be read") {
+		t.Fatalf("scanned %+v incomplete %+v note %q", out.Scanned, out.Incomplete, out.Note)
+	}
+	f.answers["users.conversations"] = func(map[string]any) string { return "ratelimited" }
+	out = searchOK(t, open(t, f, all), `{"query":"words"}`)
+	if out.Incomplete == nil || out.Incomplete.Reason != "rate_limited" || !strings.Contains(out.Note, "no channel was searched") {
+		t.Fatalf("list cut: incomplete %+v note %q", out.Incomplete, out.Note)
+	}
 }
