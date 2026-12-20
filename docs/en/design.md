@@ -295,6 +295,7 @@ Kept in the state directory (all 0600; written to a temporary file, `fsync`ed, t
 | `queue.jsonl` | The los format's delivery queue (§6.1), one per line | 10,000 entries, 256 MiB |
 | `reactions.json` | Reaction pairs reported, per post | 2,000 posts, 1,000 pairs |
 | `own_posts.json` | The bot's own posts in the jsonl format | 2,000, 7 days |
+| `seq.json` | The last `seq` given in the los format (§6.1). Written before the queue entry, so no `seq` is given twice | Small |
 | `state.lock` | Prevents two watches | |
 
 One queue entry is at most about 240 KiB (`text` of 16 KiB plus the base64 of the whole text, at most 160 KB; §6.1). 256 MiB holds over 1,000 entries of that size. An ordinary notice is about 1 KiB, so the count bound takes effect first (knowledge "A record file's bound comes from what its contents can hold, measured in the form written").
@@ -343,7 +344,7 @@ A file that cannot be read or has the wrong shape is set aside with `.broken-<ti
 
 When another connection of the same app (another watch) exists, each notice reaches only one connection (measurement M2d), and our stimuli go missing. los tells the supervisor at once on `split_delivery`, so it is sent only when the cause can be named with certainty (los design §11.1; the user's judgement that "a notification that does not grasp the error accurately does harm").
 
-- **Own connections:** the connections this process has open (2 during a refresh), plus connections lost without completing the closing procedure less than T minutes ago. Slack may keep counting a dead connection for a while (after the network silently drops, for example). T is decided by measurement in Phase 2b (measurement M7; until then, 10 minutes).
+- **Own connections:** the connections this process has open (2 during a refresh), plus connections lost without completing the closing procedure less than T minutes ago. Slack may keep counting a dead connection for a while (after the network silently drops, for example). T is 10 minutes: in Phase 2b's measurement M7, Slack no longer counted a connection that had not answered for 10 minutes (record `work/2026-12-20-watch-checks`).
 - **Excess:** `hello`'s `num_connections` minus own connections.
 - **Suspicion:** if the excess is 1 or more, nothing is sent yet. `uncovered_since` is set to the earlier of itself and the time of the last `hello` whose excess was 0 (notices taken by the other connection are after that). A checking connection is opened 5 minutes later.
 - **Checking connection:** like a `disconnect` refresh, open a new connection, receive `hello`, close the old one. It does not count as a break for the clearing condition of reading again.
