@@ -66,6 +66,11 @@ var (
 	actionToken = regexp.MustCompile(`^[A-Za-z0-9.]{1,256}$`)
 )
 
+// Slackbot is Slackbot's user ID. The bot's DM with it is listed by
+// users.conversations but cannot be read with a bot token (Phase 3 check,
+// 2026-12-20).
+const Slackbot = "USLACKBOT"
+
 // ValidActionToken checks an action_token's shape.
 func ValidActionToken(s string) bool { return actionToken.MatchString(s) }
 

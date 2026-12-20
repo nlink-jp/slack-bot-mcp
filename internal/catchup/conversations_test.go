@@ -175,9 +175,9 @@ func TestConversations(t *testing.T) {
 
 func TestConversationsSkipsUnreadable(t *testing.T) {
 	f := &convSlack{
-		convs: []map[string]any{{"id": "C0GONE"}, {"id": dm, "is_im": true}},
+		convs: []map[string]any{{"id": "C0GONE"}, {"id": dm, "is_im": true}, {"id": "D0SLACKBOT", "is_im": true, "user": "USLACKBOT"}},
 		msgs:  map[string][]map[string]any{dm: {msg(human, "1797790010.000001", "", "a dm")}},
-		errs:  map[string]string{"C0GONE": "channel_not_found"},
+		errs:  map[string]string{"C0GONE": "channel_not_found", "D0SLACKBOT": "channel_not_found"},
 	}
 	x := newConvRun(t, f)
 	if err := x.r.Conversations(context.Background(), time.Unix(1797790000, 0), "im", func(events.Post) bool { return false }, nil); err != nil {
@@ -188,6 +188,12 @@ func TestConversationsSkipsUnreadable(t *testing.T) {
 	}
 	if !x.logged("cannot be read") {
 		t.Error("the skipped channel was not logged")
+	}
+	// The DM with Slackbot is not even asked for (Phase 3 check).
+	for _, c := range f.calls {
+		if strings.Contains(c, "D0SLACKBOT") {
+			t.Errorf("read the DM with Slackbot: %s", c)
+		}
 	}
 }
 

@@ -214,6 +214,7 @@ func (r *Reader) Conversations(ctx context.Context, start time.Time, types strin
 	type conv struct {
 		ID   string `json:"id"`
 		IsIM bool   `json:"is_im"`
+		User string `json:"user"`
 	}
 	var convs []conv
 	cursor := ""
@@ -245,7 +246,9 @@ func (r *Reader) Conversations(ctx context.Context, start time.Time, types strin
 		cursor = page.Meta.NextCursor
 	}
 	for _, c := range convs {
-		if !events.ValidChannel(c.ID) {
+		if !events.ValidChannel(c.ID) || (c.IsIM && c.User == events.Slackbot) {
+			// The DM with Slackbot is listed but a bot token cannot read it
+			// (channel_not_found, Phase 3 check 2026-12-20).
 			continue
 		}
 		err := r.conversation(ctx, c.ID, c.IsIM, start, skip, own)

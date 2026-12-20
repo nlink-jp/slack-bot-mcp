@@ -12,6 +12,7 @@ import (
 
 	"github.com/nlink-jp/mcptool"
 
+	"github.com/nlink-jp/slack-bot-mcp/internal/events"
 	"github.com/nlink-jp/slack-bot-mcp/internal/slackapi"
 	"github.com/nlink-jp/slack-bot-mcp/internal/toolerr"
 )
@@ -231,7 +232,9 @@ func (h *handlers) joinedChannels(call func(slackapi.Method, slackapi.Args) (*sl
 			return nil, err
 		}
 		for _, c := range raw.Channels {
-			if channelID.MatchString(c.ID) {
+			// The DM with Slackbot is listed but cannot be read with a bot
+			// token: skipping it saves a call of the 40.
+			if channelID.MatchString(c.ID) && !(c.IsIM && c.User == events.Slackbot) {
 				out = append(out, c.ID)
 			}
 		}

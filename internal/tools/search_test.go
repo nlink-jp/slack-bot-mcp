@@ -31,7 +31,7 @@ func historyOf(texts map[string][]string) func(map[string]any) string {
 func TestSearchJoined(t *testing.T) {
 	f := &fakeSlack{answers: map[string]func(map[string]any) string{
 		"users.conversations": func(map[string]any) string {
-			return `{"ok":true,"channels":[{"id":"C0TEST01"},{"id":"D0TEST02"},{"id":"bad id"}],"response_metadata":{"next_cursor":""}}`
+			return `{"ok":true,"channels":[{"id":"C0TEST01"},{"id":"D0TEST02","is_im":true,"user":"U0TEST01"},{"id":"bad id"},{"id":"D0SLACKBOT","is_im":true,"user":"USLACKBOT"}],"response_metadata":{"next_cursor":""}}`
 		},
 		"conversations.history": historyOf(map[string][]string{
 			"C0TEST01": {"nothing here", "ÄRGER im Büro"},
@@ -49,6 +49,11 @@ func TestSearchJoined(t *testing.T) {
 	}
 	if out.Scanned.Channels != 2 || out.Scanned.Messages != 4 || out.Incomplete != nil {
 		t.Errorf("scanned %+v incomplete %+v", out.Scanned, out.Incomplete)
+	}
+	for _, c := range f.calls {
+		if c.args["channel"] == "D0SLACKBOT" {
+			t.Error("read the DM with Slackbot, which a bot token cannot read")
+		}
 	}
 	if a := f.last(t, "users.conversations"); a["types"] != "public_channel,private_channel,im" {
 		t.Errorf("listed %v", a["types"])
