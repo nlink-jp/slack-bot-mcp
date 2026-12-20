@@ -1,7 +1,7 @@
 # Development plan: slack-bot-mcp
 
 > Status: Approved (2026-12-20, including the same day's revisions for los's `split_delivery` and, in Phase 2b, taking out the sleep check)
-> Revision (v0.2.0, awaiting approval): Phase 5 added (2026-12-20, at the user's request).
+> Revision (v0.2.0, approved 2026-12-20): Phase 5 added (2026-12-20, at the user's request).
 > Requirements: [RFP](slack-bot-mcp-rfp.md)  Design: [architecture](architecture.md), [detailed design](design.md)
 
 Each phase gives what is built and its completion criteria. Implementation follows the detailed design. A finding that asks for behaviour outside the design goes to the user as a design change, and the code does not change until it is approved (ADR-029). This plan has no phase for work outside this product's repository (what los must decide was handed to the user as issue drafts).

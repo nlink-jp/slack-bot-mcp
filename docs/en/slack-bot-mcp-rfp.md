@@ -2,7 +2,7 @@
 
 > Generated: 2026-12-20
 > Status: Approved (2026-12-20, revised) (first approved 2026-12-20; revised after the design-phase measurements and approved again the same day; the Phase 2b revision taking sleep out of the gap examples approved the same day)
-> Revision (v0.2.0, awaiting approval): `search_joined` also searches thread replies, can narrow by who posted, and has higher bounds cut by time. `list_members` is added to return a channel's members, and `get_user` reads names from `profile` (2026-12-20, at the user's request; measurements M8 and M9).
+> Revision (v0.2.0, approved 2026-12-20): `search_joined` also searches thread replies, can narrow by who posted, and has higher bounds cut by time. `list_members` is added to return a channel's members, and `get_user` reads names from `profile` (2026-12-20, at the user's request; measurements M8 and M9).
 
 slack-bot-mcp is a product with which an agent uses Slack under its own bot identity. It has an MCP server and a connector that watches for replies and reactions.
 
