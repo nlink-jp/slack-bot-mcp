@@ -378,7 +378,7 @@ func (h *handler) Event(e socketmode.Event) bool {
 			w.buffer = w.buffer[1:]
 			if !w.bufferDropped {
 				w.bufferDropped = true
-				w.o.Log(fmt.Sprintf("watch: more than %d replies and reactions came before los named the watched posts; the oldest were dropped and catchup reads them back", MaxBuffered))
+				w.o.Log(fmt.Sprintf("watch: more than %d notices that may be replies or reactions (thread mentions and DMs among them) came before los named the watched posts; the oldest were dropped and catchup reads them back", MaxBuffered))
 			}
 		}
 		w.buffer = append(w.buffer, held{r.Notice, r.Alt, r.OkAlt})
@@ -555,20 +555,14 @@ func (w *watcher) runJobs(ctx context.Context, reader *catchup.Reader) bool {
 	if !ready {
 		return false
 	}
-	var ownNow func(events.Post)
-	if w.o.OwnPosts {
-		ownNow = func(p events.Post) {
-			w.mu.Lock()
-			w.ownPost(p)
-			w.mu.Unlock()
-		}
-	}
+	// Single read-backs come from los's watch list only, never in the
+	// jsonl form, so they record no own posts.
 	for i, p := range singles {
 		oldest, _ := events.TSTime(p.TS)
 		if floor := w.o.Now().Add(-catchup.MaxDepth); oldest.Before(floor) {
 			oldest = floor // never older than 7 days (design §4.5)
 		}
-		if err := reader.Post(ctx, p, oldest, ownNow); err != nil {
+		if err := reader.Post(ctx, p, oldest, nil); err != nil {
 			w.mu.Lock()
 			w.singles = append(w.singles, singles[i:]...)
 			w.mu.Unlock()

@@ -53,18 +53,20 @@ type slack struct {
 	t   *testing.T
 	srv *httptest.Server
 
-	mu        sync.Mutex
-	replies   map[string][]string // post ts → people's reply ts
-	reactions map[string]map[string][]string
-	failNext  int // the next calls to conversations.replies that fail
-	numConns  func(n int) int
-	opens     int
-	gets      int // reactions.get calls: one per post read back
-	peers     chan *peer
-	convs     []map[string]any            // users.conversations
-	history   map[string][]map[string]any // channel → parents
-	hold      chan struct{}               // when set, conversations.replies waits for it
-	held      int                         // calls waiting on hold
+	mu         sync.Mutex
+	replies    map[string][]string // post ts → people's reply ts
+	reactions  map[string]map[string][]string
+	failNext   int // the next calls to conversations.replies that fail
+	numConns   func(n int) int
+	opens      int
+	gets       int // reactions.get calls: one per post read back
+	peers      chan *peer
+	convs      []map[string]any            // users.conversations
+	history    map[string][]map[string]any // channel → parents
+	ownReplies map[string][]string         // post ts → the bot's own reply ts
+	oldests    map[string][]string         // post ts → the oldest asked for in conversations.replies
+	hold       chan struct{}               // when set, conversations.replies waits for it
+	held       int                         // calls waiting on hold
 }
 
 type peer struct {
@@ -114,7 +116,16 @@ func (s *slack) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ts, oldest := q.Get("ts"), q.Get("oldest")
+		if s.oldests == nil {
+			s.oldests = map[string][]string{}
+		}
+		s.oldests[ts] = append(s.oldests[ts], oldest)
 		msgs := []map[string]any{{"type": "message", "user": botU, "bot_id": botB, "ts": ts, "thread_ts": ts}}
+		for _, rts := range s.ownReplies[ts] {
+			if rts > oldest {
+				msgs = append(msgs, map[string]any{"type": "message", "user": botU, "bot_id": botB, "ts": rts, "thread_ts": ts, "text": "mine"})
+			}
+		}
 		for _, rts := range s.replies[ts] {
 			if rts > oldest {
 				msgs = append(msgs, map[string]any{"type": "message", "user": human, "ts": rts, "thread_ts": ts, "text": "reply " + rts})
@@ -856,4 +867,55 @@ func TestConnectionDiesDuringCatchup(t *testing.T) {
 	close(hold)
 	eventually(t, "read back again after the second connection", func() bool { return sl.readBack() >= before+2 })
 	eventually(t, "uncovered_since cleared at last", func() bool { return readCoverage(t, path) == nil })
+}
+
+// The jsonl form: the bot's own reply in a watched thread, made while the
+// watch was stopped, is found by catchup step 1 and watched (design §4.5).
+func TestOwnReplyReadBack(t *testing.T) {
+	clk := &clock{t: base}
+	sl := newSlack(t)
+	path := filepath.Join(t.TempDir(), "s")
+	jsonl := func(o *Options) { o.OwnPosts = true; o.Types = "private_channel" }
+	r := start(t, sl, path, clk, jsonl)
+	p := sl.peer()
+	own := tsAt(base.Add(time.Second))
+	p.acked(t, p.send(base, fmt.Sprintf(`{"type":"message","channel":%q,"user":%q,"bot_id":%q,"text":"mine","ts":%q}`, ch, botU, botB, own)))
+	eventually(t, "the own post recorded", func() bool {
+		b, _ := os.ReadFile(filepath.Join(path, state.OwnPostsFile))
+		return strings.Contains(string(b), own)
+	})
+	r.end()
+
+	clk.Add(10 * time.Minute)
+	mine := tsAt(base.Add(5 * time.Minute))
+	sl.mu.Lock()
+	sl.ownReplies = map[string][]string{own: {mine}}
+	sl.mu.Unlock()
+	r = start(t, sl, path, clk, jsonl)
+	sl.peer()
+	eventually(t, "the own reply watched", func() bool {
+		b, _ := os.ReadFile(filepath.Join(path, state.OwnPostsFile))
+		return strings.Contains(string(b), mine)
+	})
+}
+
+// A post los starts watching is not read back further than 7 days (design
+// §4.5).
+func TestNewlyWatchedSevenDayFloor(t *testing.T) {
+	clk := &clock{t: base}
+	sl := newSlack(t)
+	path := filepath.Join(t.TempDir(), "s")
+	old := tsAt(base.Add(-10 * 24 * time.Hour))
+	r := start(t, sl, path, clk, nil)
+	sl.peer()
+	r.sink.watches <- []events.Post{{Channel: ch, TS: old}}
+	eventually(t, "the post read back", func() bool { return sl.readBack() >= 1 })
+	floor := tsAt(base.Add(-7 * 24 * time.Hour))
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	for _, o := range sl.oldests[old] {
+		if o < floor {
+			t.Errorf("read back from %s, before the 7-day floor %s", o, floor)
+		}
+	}
 }

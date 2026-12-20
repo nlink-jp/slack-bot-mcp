@@ -197,7 +197,7 @@ app_token = "xapp-…"              # watch に使うときだけ
   - ファイルはマシンの外へ出るので、`OutboundPath` で判定する（資格情報の床と守る場所を断る）。外へ出るもの・リンク・ふつうのファイルでないものも断る。Slack の文に仕込まれた指示で、設定ファイル（すべてのプロファイルのトークン）を投稿させる道を塞ぐためである（独立の検証の所見 3）。
   - 開いた後で、開いたファイルが実際にどこにあるかを OS に問い（macOS は F_GETPATH、Linux は `/proc/self/fd`）、そのパスでもう一度判定する：`work_dir` の中にあり、`OutboundPath` を通ること。確かめてから開くまでの間に、途中のフォルダをリンクにすり替えられる隙を塞ぐためである（コミット 8866a08 の自動の確認）。
   - 大きさは 50 MiB まで。`title` は 255 文字まで、`initial_comment` は 4,000 文字まで。
-  - `thread_ts` は、`post_message` と同じく、送る前にそのメッセージがあるかを確かめ、無ければ何も送らずに断る（独立の検証の所見。Slack の `files.completeUploadExternal` が無い親をどう扱うかは実測していないので、確かめてから送る）。
+  - `thread_ts` は、`post_message` と同じく、送る前にそのメッセージがあるかを確かめ、無ければ何も送らずに断る（独立の検証の所見。Slack の `files.completeUploadExternal` が無い親をどう扱うかは実測していないので、確かめてから送る）。履歴を読む権限が無いか、確かめが `missing_scope` になったときは、確かめずに送り、「`thread_ts` を確かめられなかった。その投稿が無ければ、ファイルはチャンネルそのものにあるかもしれない」という `note` を付ける（Slack の答えは、ファイルがどこに入ったかを示さないため）。
   - `files.getUploadURLExternal`（`filename`・`length`）→ 返された URL へ本体を送る → `files.completeUploadExternal`（`files`・`channel_id`・`thread_ts`・`initial_comment`）。
   - 返された URL は `https` で、ホストが `files.slack.com` のときだけ送る。その送信にはトークンを付けない（文書では認可の見出しは要らない）。リダイレクトはたどらない（ナレッジ「資格情報がリダイレクトを追ってよいのは、要求を開始したドメインの内側だけ」）。
   - 結果 `{"file_id", "channel", "ts"?}`。スレッドに添えたファイルはチャンネルへの同時投稿にできない（RFP §7）ので、その引数は持たない。
@@ -335,7 +335,7 @@ app_token = "xapp-…"              # watch に使うときだけ
 ### 5.4 Socket Mode の約束
 
 - `events_api`：中身を `events` に渡し、`sink` が受け取ったら `{"envelope_id": "<id>"}` を返す。
-- `disconnect`：`reason` が `refresh_requested`・`warning`・`too_many_websockets` 以外を含めて、新しい接続を開いてから古いものを閉じる（古い接続にその間に届いた知らせも処理する）。`link_disabled` は、Socket Mode が無効にされたので、つなぎ直さずに `health`（`auth`）を出し、10 分ごとに確かめる（開けなかったときも、§5.5 の間隔でなく 10 分待つ）。接続は切れたものとして扱い、無効の間の分は読み直す（§4.5）。`health` が `ok: true` に戻るのは、新しい接続が 1 分生きてからにする（Slack が開かせてすぐまた無効にしたとき、行ったり来たりさせないため）。
+- `disconnect`：`reason` が `refresh_requested`・`warning`・`too_many_websockets` 以外を含めて、新しい接続を開いてから古いものを閉じる（古い接続にその間に届いた知らせも処理する）。`link_disabled` は、Socket Mode が無効にされたので、つなぎ直さずに `health`（`auth`）を出し、10 分ごとに確かめる（開けなかったときも、§5.5 の間隔でなく 10 分待つ）。接続は切れたものとして扱い、無効の間の分は読み直す（§4.5）。`health` が `ok: true` に戻るのは、新しい接続が 1 分生きてからにする（Slack が開かせてすぐまた無効にしたとき、行ったり来たりさせないため）。その 1 分の間に接続が切れたときも、無効のときと同じく 10 分待ってから開き直す。
 - `slash_commands`・`interactive`：受け取りの返事だけをして捨てる（マニフェストで受けていないので、本来は来ない）。
 - 知らないもの：捨てて記録する。
 

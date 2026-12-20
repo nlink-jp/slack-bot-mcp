@@ -28,7 +28,7 @@ To keep the agent from an operation, remove its permission from the app. The too
 3. Save the new bot token with `slack-bot-mcp profile add <name>`.
 4. `slack-bot-mcp doctor` lists the permission as missing and its tools as hidden.
 
-The tools are chosen when `mcp` starts. After adding a permission (and installing the app again), restart the MCP server, or the MCP client that starts it, to have its tools shown. A permission removed while it runs makes its tools fail with `missing_scope`, naming the permission.
+The tools are chosen when `mcp` starts. After adding a permission (and installing the app again), restart the MCP server, or the MCP client that starts it, to have its tools shown. A permission removed while it runs makes its tools fail with `missing_scope`, naming the permission when Slack names it.
 
 ## Save the tokens
 

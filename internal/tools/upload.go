@@ -51,6 +51,7 @@ type uploaded struct {
 	FileID  string `json:"file_id"`
 	Channel string `json:"channel"`
 	TS      string `json:"ts,omitempty"`
+	Note    string `json:"note,omitempty"`
 }
 
 func denied(path, reason, why string) error {
@@ -169,8 +170,9 @@ func (h *handlers) uploadFile(ctx context.Context, a uploadArgs) (any, error) {
 	}
 	// As post_message: a thread_ts naming no message is refused before
 	// anything is sent (design §3.4).
+	checked := true
 	if a.ThreadTS != nil {
-		if _, err := h.threadExists(ctx, a.Channel, *a.ThreadTS); err != nil {
+		if checked, err = h.threadExists(ctx, a.Channel, *a.ThreadTS); err != nil {
 			return nil, err
 		}
 	}
@@ -219,6 +221,11 @@ func (h *handlers) uploadFile(ctx context.Context, a uploadArgs) (any, error) {
 		return nil, mcptool.NewError(toolerr.CodeBadResponse, "Slack's answer names no file")
 	}
 	out := uploaded{FileID: done.Files[0].ID, Channel: a.Channel}
+	if !checked {
+		// No history permission: whether the thread exists is not known,
+		// and Slack's answer does not say where the file went.
+		out.Note = "thread_ts could not be checked (the bot has no permission to read history): if no message " + *a.ThreadTS + " is in the channel, the file may be in the channel itself"
+	}
 	for _, kind := range done.Files[0].Shares {
 		if s := kind[a.Channel]; len(s) > 0 && tsShape.MatchString(s[0].TS) {
 			out.TS = s[0].TS

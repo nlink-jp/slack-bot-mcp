@@ -266,3 +266,20 @@ func TestUploadFileRealPathFails(t *testing.T) {
 		t.Errorf("%d uploads begun", n)
 	}
 }
+
+// Without a history permission thread_ts cannot be checked: the file is
+// sent, and the result says so (design §3.4).
+func TestUploadFileUncheckedThread(t *testing.T) {
+	u := newUpload(t)
+	write(t, filepath.Join(u.work, "a.txt"), "ordinary")
+	host, _ := url.Parse(u.host.srv.URL)
+	c := openWith(t, u.f, []string{"files:write"}, func(s *Slack) {
+		s.Protected = []string{u.protected}
+		s.AllowUpload = func(x *url.URL) bool { return x.Host == host.Host }
+	})
+	var out uploaded
+	result(t, tooltest.Call(t, c, "upload_file", fmt.Sprintf(`{"work_dir":%q,"path":"a.txt","channel":"C0TEST01","thread_ts":"1000000000.000001"}`, u.work)), &out)
+	if !strings.Contains(out.Note, "could not be checked") || u.f.count("conversations.replies") != 0 {
+		t.Errorf("note %q, %d checks", out.Note, u.f.count("conversations.replies"))
+	}
+}

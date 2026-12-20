@@ -11,12 +11,12 @@ func openNoFollow(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 }
 
-// realPath asks the system where an open file is (fcntl F_GETPATH), every
-// link resolved: the checks made on the path are made again on the file
 // canRealPath: realPath can answer here; when it does not, the file is
 // refused.
 const canRealPath = true
 
+// realPath asks the system where an open file is (fcntl F_GETPATH), every
+// link resolved: the checks made on the path are made again on the file
 // actually opened.
 func realPath(f *os.File) (string, bool) {
 	buf := make([]byte, 1024) // MAXPATHLEN, which F_GETPATH needs

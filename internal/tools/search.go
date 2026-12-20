@@ -108,7 +108,7 @@ func (h *handlers) searchJoined(ctx context.Context, a joinedArgs) (any, error) 
 		channels, unlisted, err = h.joinedChannels(call)
 		var ec errCap
 		if errors.As(err, &ec) {
-			return joinedResult{Messages: []foundMessage{}, Incomplete: &incomplete{Reason: ec.reason, ChannelsUnread: []string{}}}, nil
+			return joinedResult{Messages: []foundMessage{}, Incomplete: &incomplete{Reason: ec.reason, ChannelsUnread: []string{}}, Note: unlistedNote(unlisted)}, nil
 		}
 		if err != nil {
 			return nil, toolerr.FromSlack(err)
@@ -184,8 +184,8 @@ func (h *handlers) searchJoined(ctx context.Context, a joinedArgs) (any, error) 
 		truncated = truncated || m.TextTruncated
 	}
 	var notes []string
-	if len(unlisted) > 0 {
-		notes = append(notes, "not searched: "+strings.Join(unlisted, ", ")+" (the bot may read them but lacks the permission to list them; name them in channels)")
+	if n := unlistedNote(unlisted); n != "" {
+		notes = append(notes, n)
 	}
 	if truncated {
 		notes = append(notes, truncatedNote)
@@ -230,7 +230,7 @@ func (h *handlers) joinedChannels(call func(slackapi.Method, slackapi.Args) (*sl
 		setIf(args, "cursor", cursor)
 		resp, err := call(slackapi.UsersConversations, args)
 		if err != nil {
-			return nil, nil, err
+			return nil, unlisted, err
 		}
 		var raw struct {
 			Channels []channel `json:"channels"`
@@ -239,7 +239,7 @@ func (h *handlers) joinedChannels(call func(slackapi.Method, slackapi.Args) (*sl
 			} `json:"response_metadata"`
 		}
 		if err := resp.Decode(&raw); err != nil {
-			return nil, nil, err
+			return nil, unlisted, err
 		}
 		for _, c := range raw.Channels {
 			// The DM with Slackbot is listed but cannot be read with a bot
@@ -253,6 +253,14 @@ func (h *handlers) joinedChannels(call func(slackapi.Method, slackapi.Args) (*sl
 		}
 		cursor = raw.Meta.NextCursor
 	}
+}
+
+// unlistedNote names the kinds search_joined may read but not list.
+func unlistedNote(kinds []string) string {
+	if len(kinds) == 0 {
+		return ""
+	}
+	return "not searched: " + strings.Join(kinds, ", ") + " (the bot may read them but lacks the permission to list them; name them in channels)"
 }
 
 // search_slack's bounds (design §3.4).

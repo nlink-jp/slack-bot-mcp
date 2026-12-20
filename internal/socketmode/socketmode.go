@@ -45,7 +45,8 @@ type Handler interface {
 	// Connected: a connection said hello. A switch (disconnect, a checking
 	// connection) is not a break; a first connection or one after a loss is.
 	Connected(afterBreak bool)
-	// Lost: the only live connection ended without this side closing it.
+	// Lost: the only live connection ended without this side closing it,
+	// or was closed because Socket Mode was turned off (link_disabled).
 	Lost()
 	// Fault reports a fault starting (on) or ending (off): auth,
 	// unreachable, rate_limited, bad_response.
@@ -157,7 +158,7 @@ type Client struct {
 	// if Slack opens a connection only to disable it again.
 	disabled bool
 	enableAt <-chan time.Time
-	stopping  bool
+	stopping bool
 }
 
 type conn struct {
