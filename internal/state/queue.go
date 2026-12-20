@@ -41,10 +41,13 @@ type QueueItem struct {
 	Line []byte // the whole line to send, without the newline
 }
 
-// OpenQueue reads queue.jsonl. A file that cannot be read is set aside.
+// OpenQueue reads queue.jsonl. A file that cannot be read is set aside. A
+// last line without its newline was being appended when the watch stopped:
+// it is dropped if it does not read, and the file is written again whole
+// (design §4.7). Its event was not yet acknowledged to Slack.
 func (d *Dir) OpenQueue(maxItems int, maxBytes int64) *Queue {
 	q := &Queue{d: d, maxItems: maxItems, maxBytes: maxBytes}
-	items, err := readQueue(filepath.Join(d.path, QueueFile))
+	items, torn, err := readQueue(filepath.Join(d.path, QueueFile))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
@@ -54,39 +57,59 @@ func (d *Dir) OpenQueue(maxItems int, maxBytes int64) *Queue {
 		for _, it := range items {
 			q.bytes += int64(len(it.Line)) + 1
 		}
+		if torn {
+			d.Log(fmt.Sprintf("state: %s ended in a cut line; it is written again without it", QueueFile))
+			if err := d.WriteBytes(QueueFile, q.encode(q.items)); err != nil {
+				d.Log(fmt.Sprintf("state: cannot write %s again: %v", QueueFile, err))
+			}
+		}
 	}
 	return q
 }
 
-func readQueue(path string) ([]QueueItem, error) {
+// readQueue reads the queue's lines. torn says the file did not end in a
+// newline; the last line is then kept only if it reads.
+func readQueue(path string) (items []QueueItem, torn bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer f.Close()
 	r := bufio.NewReader(f)
-	var items []QueueItem
 	var last int64
 	for {
 		line, err := readLine(r, maxQueueLine)
 		if err == io.EOF && line == nil {
-			return items, nil
+			return items, false, nil
 		}
 		if err != nil && err != io.EOF {
-			return nil, err
+			return nil, false, err
 		}
 		var head struct {
 			Seq *int64 `json:"seq"`
 		}
-		if json.Unmarshal(line, &head) != nil || head.Seq == nil || *head.Seq <= last {
-			return nil, errors.New("a line without a rising seq")
+		bad := json.Unmarshal(line, &head) != nil || head.Seq == nil || *head.Seq <= last
+		if err == io.EOF { // no newline: the line was being appended
+			if !bad {
+				items = append(items, QueueItem{Seq: *head.Seq, Line: line})
+			}
+			return items, true, nil
+		}
+		if bad {
+			return nil, false, errors.New("a line without a rising seq")
 		}
 		last = *head.Seq
 		items = append(items, QueueItem{Seq: last, Line: line})
-		if err == io.EOF {
-			return items, nil
-		}
 	}
+}
+
+func (q *Queue) encode(items []QueueItem) []byte {
+	var b bytes.Buffer
+	for _, it := range items {
+		b.Write(it.Line)
+		b.WriteByte('\n')
+	}
+	return b.Bytes()
 }
 
 // readLine reads one line without its newline, refusing one longer than max.
@@ -143,9 +166,17 @@ func (q *Queue) Append(it QueueItem) error {
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(append(append([]byte(nil), it.Line...), '\n'))
+	// Appended, not rewritten: the queue may hold 256 MiB. A write that
+	// fails is cut off again, so the next one does not join it.
+	size, err := f.Seek(0, io.SeekEnd)
 	if err == nil {
-		err = f.Sync()
+		_, err = f.Write(append(append([]byte(nil), it.Line...), '\n'))
+		if err == nil {
+			err = f.Sync()
+		}
+		if err != nil {
+			f.Truncate(size)
+		}
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
@@ -172,12 +203,7 @@ func (q *Queue) RemoveFront() error {
 		return nil
 	}
 	rest := q.items[1:]
-	var b bytes.Buffer
-	for _, it := range rest {
-		b.Write(it.Line)
-		b.WriteByte('\n')
-	}
-	if err := q.d.WriteBytes(QueueFile, b.Bytes()); err != nil {
+	if err := q.d.WriteBytes(QueueFile, q.encode(rest)); err != nil {
 		return err
 	}
 	q.bytes -= int64(len(q.items[0].Line)) + 1

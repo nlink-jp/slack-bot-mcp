@@ -286,7 +286,7 @@ The only client the `watch` package uses is `slackapi.Reader` (§2.4).
 
 ### 4.7 State files
 
-Kept in the state directory (all 0600; written to a temporary file, `fsync`ed, then renamed):
+Kept in the state directory (all 0600; written to a temporary file, `fsync`ed, then renamed; `queue.jsonl` alone is appended to one entry at a time and `fsync`ed, because rewriting up to 256 MiB for each entry is too heavy, and taking an entry off its front rewrites it as the others are written. An append that fails is cut off again. A last line without its newline was being appended when the watch stopped: it is dropped if it does not read, and the file is written again; its event was not yet acknowledged to Slack, so Slack sends it again or the read-back finds it):
 
 | File | Contents | Bound |
 |---|---|---|

@@ -152,9 +152,29 @@ func TestBrokenQueueIsSetAside(t *testing.T) {
 	if len(logs) != 4 {
 		t.Errorf("logged %d times", len(logs))
 	}
-	// A last line without a newline is still read.
-	os.WriteFile(filepath.Join(d.Path(), QueueFile), []byte(`{"seq":1}`+"\n"+`{"seq":2}`), 0o600)
-	if q := d.OpenQueue(10, 1<<30); q.Len() != 2 {
+	// A last line without a newline is still read, and the file is
+	// written again with it, so the next append starts a line of its own.
+	path := filepath.Join(d.Path(), QueueFile)
+	os.WriteFile(path, []byte(`{"seq":1}`+"\n"+`{"seq":2}`), 0o600)
+	q := d.OpenQueue(10, 1<<30)
+	if q.Len() != 2 {
 		t.Errorf("no final newline: %d entries", q.Len())
+	}
+	q.Append(line(3, "x"))
+	if q = d.OpenQueue(10, 1<<30); q.Len() != 3 {
+		t.Errorf("appended after a line without its newline: %d entries", q.Len())
+	}
+	// A cut last line (the watch stopped while appending) is dropped; the
+	// lines before it are kept, not set aside.
+	logs = nil
+	os.WriteFile(path, []byte(`{"seq":1}`+"\n"+`{"seq":2}`+"\n"+`{"seq":3,"te`), 0o600)
+	if q := d.OpenQueue(10, 1<<30); q.Len() != 2 || q.LastSeq() != 2 {
+		t.Errorf("a cut last line: %d entries, last %d", q.Len(), q.LastSeq())
+	}
+	if b, _ := os.ReadFile(path); string(b) != `{"seq":1}`+"\n"+`{"seq":2}`+"\n" {
+		t.Errorf("rewritten as %q", b)
+	}
+	if len(logs) != 1 || strings.Contains(logs[0], "aside") {
+		t.Errorf("logs %q", logs)
 	}
 }
