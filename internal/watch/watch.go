@@ -555,9 +555,17 @@ func (w *watcher) runJobs(ctx context.Context, reader *catchup.Reader) bool {
 	if !ready {
 		return false
 	}
+	var ownNow func(events.Post)
+	if w.o.OwnPosts {
+		ownNow = func(p events.Post) {
+			w.mu.Lock()
+			w.ownPost(p)
+			w.mu.Unlock()
+		}
+	}
 	for i, p := range singles {
 		oldest, _ := events.TSTime(p.TS)
-		if err := reader.Post(ctx, p, oldest); err != nil {
+		if err := reader.Post(ctx, p, oldest, ownNow); err != nil {
 			w.mu.Lock()
 			w.singles = append(w.singles, singles[i:]...)
 			w.mu.Unlock()
@@ -588,11 +596,7 @@ func (w *watcher) runJobs(ctx context.Context, reader *catchup.Reader) bool {
 			}
 			from = floor
 		}
-		err := reader.Posts(ctx, posts, from)
-		if err == nil {
-			err = w.conversations(ctx, reader, posts, from)
-		}
-		if err != nil {
+		if err := w.readBack(ctx, reader, posts, from); err != nil {
 			w.mu.Lock()
 			w.full = true
 			w.mu.Unlock()
@@ -610,9 +614,10 @@ func (w *watcher) runJobs(ctx context.Context, reader *catchup.Reader) bool {
 	return true
 }
 
-// conversations reads back mentions and DMs (design §4.5 step 2) and, in the
-// jsonl form, the bot's own posts it finds, which it then reads back too.
-func (w *watcher) conversations(ctx context.Context, reader *catchup.Reader, posts []events.Post, from time.Time) error {
+// readBack reads back the watched posts (design §4.5 step 1), then mentions
+// and DMs (step 2). In the jsonl form, the bot's own posts either step finds
+// are recorded as watched and read back too.
+func (w *watcher) readBack(ctx context.Context, reader *catchup.Reader, posts []events.Post, from time.Time) error {
 	read := make(map[events.Post]bool, len(posts))
 	for _, p := range posts {
 		read[p] = true
@@ -622,10 +627,14 @@ func (w *watcher) conversations(ctx context.Context, reader *catchup.Reader, pos
 	if w.o.OwnPosts {
 		own = func(p events.Post) { found = append(found, p) }
 	}
+	if err := reader.Posts(ctx, posts, from, own); err != nil {
+		return err
+	}
 	if err := reader.Conversations(ctx, from, w.o.Types, func(p events.Post) bool { return read[p] }, own); err != nil {
 		return err
 	}
-	for _, p := range found {
+	for i := 0; i < len(found); i++ { // reading one may find more
+		p := found[i]
 		w.mu.Lock()
 		added := w.ownPost(p)
 		w.mu.Unlock()
@@ -633,7 +642,7 @@ func (w *watcher) conversations(ctx context.Context, reader *catchup.Reader, pos
 			continue
 		}
 		read[p] = true
-		if err := reader.Post(ctx, p, from); err != nil {
+		if err := reader.Post(ctx, p, from, own); err != nil {
 			return err
 		}
 	}

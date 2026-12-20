@@ -131,12 +131,13 @@ func gone(err error) bool {
 
 // Posts reads each post back from start, newest first (design §4.5 step 1).
 // A post that cannot be read any more is skipped and logged; any other error
-// stops the run and is returned.
-func (r *Reader) Posts(ctx context.Context, posts []events.Post, start time.Time) error {
+// stops the run and is returned. own, when not nil, is given the bot's own
+// posts found in the threads read (the jsonl form).
+func (r *Reader) Posts(ctx context.Context, posts []events.Post, start time.Time, own func(events.Post)) error {
 	sorted := append([]events.Post(nil), posts...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].TS > sorted[j].TS })
 	for _, p := range sorted {
-		if err := r.Post(ctx, p, start); err != nil {
+		if err := r.Post(ctx, p, start, own); err != nil {
 			return err
 		}
 	}
@@ -144,8 +145,9 @@ func (r *Reader) Posts(ctx context.Context, posts []events.Post, start time.Time
 }
 
 // Post reads one post back: its replies after oldest, then its reactions.
-func (r *Reader) Post(ctx context.Context, p events.Post, oldest time.Time) error {
-	err := r.replies(ctx, p, oldest)
+// own is as for Posts.
+func (r *Reader) Post(ctx context.Context, p events.Post, oldest time.Time, own func(events.Post)) error {
+	err := r.replies(ctx, p, oldest, own)
 	if err == nil {
 		err = r.reactions(ctx, p)
 	}
@@ -156,7 +158,7 @@ func (r *Reader) Post(ctx context.Context, p events.Post, oldest time.Time) erro
 	return err
 }
 
-func (r *Reader) replies(ctx context.Context, p events.Post, oldest time.Time) error {
+func (r *Reader) replies(ctx context.Context, p events.Post, oldest time.Time, own func(events.Post)) error {
 	cursor := ""
 	for {
 		args := slackapi.Args{"channel": p.Channel, "ts": p.TS, "limit": repliesPageLimit, "oldest": events.TSOf(oldest)}
@@ -178,6 +180,12 @@ func (r *Reader) replies(ctx context.Context, p events.Post, oldest time.Time) e
 			return err
 		}
 		for _, m := range page.Messages {
+			if own != nil && m.TS != p.TS && r.o.Bot.Own(m.User, m.BotID) && events.ValidTS(m.TS) {
+				if at, _ := events.TSTime(m.TS); at.After(oldest) {
+					own(events.Post{Channel: p.Channel, TS: m.TS})
+				}
+				continue
+			}
 			// The parent heads every page (measured); ReplyOf drops it.
 			n, ok := r.o.Bot.ReplyOf(m, p.Channel, func(q events.Post) bool { return q == p })
 			if !ok {

@@ -130,8 +130,13 @@ func TestRepliesFromStartAcrossPages(t *testing.T) {
 		own:     map[string]bool{ts(40): true},
 	}
 	x := newRun(t, f)
-	if err := x.r.Post(context.Background(), events.Post{Channel: ch, TS: post}, at(ts(15))); err != nil {
+	var own []events.Post
+	if err := x.r.Post(context.Background(), events.Post{Channel: ch, TS: post}, at(ts(15)), func(p events.Post) { own = append(own, p) }); err != nil {
 		t.Fatal(err)
+	}
+	// The jsonl form records the bot's own reply in the thread (design §4.5 step 1).
+	if len(own) != 1 || own[0] != (events.Post{Channel: ch, TS: ts(40)}) {
+		t.Errorf("own posts %v", own)
 	}
 	var got []string
 	for _, n := range x.got {
@@ -154,7 +159,7 @@ func TestReactionsDiffAgainstTheReportedSet(t *testing.T) {
 	x := newRun(t, f)
 	p := events.Post{Channel: ch, TS: post}
 	x.rep.Add(p, "eyes", human) // reported live before
-	if err := x.r.Post(context.Background(), p, at(post)); err != nil {
+	if err := x.r.Post(context.Background(), p, at(post), nil); err != nil {
 		t.Fatal(err)
 	}
 	keys := map[string]bool{}
@@ -170,7 +175,7 @@ func TestReactionsDiffAgainstTheReportedSet(t *testing.T) {
 	}
 	// A second run finds nothing new.
 	x.got = nil
-	x.r.Post(context.Background(), p, at(post))
+	x.r.Post(context.Background(), p, at(post), nil)
 	if len(x.got) != 0 {
 		t.Errorf("reported again: %v", x.got)
 	}
@@ -182,7 +187,7 @@ func TestAFailedEmitLeavesThePairOut(t *testing.T) {
 	stop := errors.New("stopped")
 	x.r.o.Emit = func(context.Context, events.Notice) error { return stop }
 	p := events.Post{Channel: ch, TS: post}
-	if err := x.r.Post(context.Background(), p, at(post)); !errors.Is(err, stop) {
+	if err := x.r.Post(context.Background(), p, at(post), nil); !errors.Is(err, stop) {
 		t.Fatal(err)
 	}
 	if x.rep.Has(p, "eyes", human) {
@@ -197,14 +202,14 @@ func TestGonePostsAreSkippedOtherErrorsStop(t *testing.T) {
 	}
 	x := newRun(t, f)
 	posts := []events.Post{{Channel: ch, TS: post}, {Channel: ch, TS: ts(1000)}}
-	if err := x.r.Posts(context.Background(), posts, at(post)); err != nil {
+	if err := x.r.Posts(context.Background(), posts, at(post), nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(x.got) != 1 || x.got[0].TS != ts(1001) {
 		t.Errorf("%v", x.got)
 	}
 	f.errs[post] = "fatal_error"
-	if err := x.r.Posts(context.Background(), posts, at(post)); err == nil {
+	if err := x.r.Posts(context.Background(), posts, at(post), nil); err == nil {
 		t.Error("a Slack error did not stop the run")
 	}
 }
@@ -218,7 +223,7 @@ func TestNewestFirstAndForty(t *testing.T) {
 	}
 	var order []string
 	x.r.o.Slack = recordTS{x.r.o.Slack, &order}
-	x.r.Posts(context.Background(), posts, at(post))
+	x.r.Posts(context.Background(), posts, at(post), nil)
 	if order[0] != ts(290) || order[len(order)-2] != ts(0) {
 		t.Errorf("order %v…", order[:4])
 	}
