@@ -217,3 +217,23 @@ func TestSearchSlackPages(t *testing.T) {
 		t.Errorf("%+v", out)
 	}
 }
+
+// A kind the bot may read but not list is not searched by default, and the
+// result says so (design §3.4).
+func TestSearchJoinedUnlisted(t *testing.T) {
+	f := &fakeSlack{answers: map[string]func(map[string]any) string{
+		"users.conversations": func(map[string]any) string {
+			return `{"ok":true,"channels":[{"id":"G0TEST01"}],"response_metadata":{"next_cursor":""}}`
+		},
+		"conversations.history": historyOf(map[string][]string{"G0TEST01": {"x"}}),
+	}}
+	c := open(t, f, []string{"groups:history", "groups:read", "channels:history"})
+	var out joinedResult
+	result(t, tooltest.Call(t, c, "search_joined", `{"query":"x"}`), &out)
+	if !strings.Contains(out.Note, "not searched: public channels") {
+		t.Errorf("note %q", out.Note)
+	}
+	if a := f.last(t, "users.conversations"); a["types"] != "private_channel" {
+		t.Errorf("listed %v", a["types"])
+	}
+}

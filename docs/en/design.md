@@ -177,7 +177,7 @@ Channels are checked against `^[CGD][A-Z0-9]{2,20}$`, `ts` against `^\d{10}\.\d{
   - With `message_ts`, returns that one message's `text` from `text_offset` (default 0), 16,000 characters, with `next_offset` if more remains. A channel post can be read too by passing its `ts` as `thread_ts`.
 - **`search_joined`** `{query, channels?, days?, limit?}`
   - `query` 1–200 characters. Case-insensitive substring match (compared after Unicode lowercasing).
-  - `channels` up to 20. If omitted, every channel and DM the bot is in (`users.conversations`), except the DM with Slackbot (`USLACKBOT`), which is listed but cannot be read with a bot token (Phase 3 check).
+  - `channels` up to 20. If omitted, every channel and DM the bot is in, of the kinds it has both the permission to list (`…:read`) and to read (`…:history`) (`users.conversations`; archived ones left out). A kind it may read but not list is not searched, and `note` names it (it can be named in `channels`). Also left out is the DM with Slackbot (`USLACKBOT`), which is listed but cannot be read with a bot token (Phase 3 check).
   - `days` 1–30, default 7. `limit` 1–100, default 20.
   - Per call, at most 40 Slack calls and 5,000 messages read. On hitting either, stop and add `incomplete: {"reason": "call_cap"|"message_cap"|"rate_limited", "channels_unread": [...]}`.
   - Thread replies are not read (`conversations.history` does not return them). Said in the description.
@@ -195,6 +195,7 @@ Channels are checked against `^[CGD][A-Z0-9]{2,20}$`, `ts` against `^\d{10}\.\d{
   - The file leaves the machine, so it is judged with `OutboundPath` (refusing the credential floor and the protected places). Paths leading outside, links and non-regular files are refused too. This closes the path by which instructions planted in Slack text could have the settings file (every profile's tokens) posted (independent verification finding 3).
   - After opening, it asks the system where the opened file really is (F_GETPATH on macOS, `/proc/self/fd` on Linux) and judges that path again: it must lie in `work_dir` and pass `OutboundPath`. This closes the moment between the checks and the opening, in which a folder on the way could be swapped for a link (the automated review of commit 8866a08).
   - Size up to 50 MiB. `title` up to 255 characters, `initial_comment` up to 4,000.
+  - `thread_ts` is checked before anything is sent, as `post_message` does, and refused if it names no message (independent verification finding; how `files.completeUploadExternal` treats a missing parent is not measured, so it is checked first).
   - `files.getUploadURLExternal` (`filename`, `length`) → send the body to the returned URL → `files.completeUploadExternal` (`files`, `channel_id`, `thread_ts`, `initial_comment`).
   - The body is sent only if the returned URL is `https` with the host `files.slack.com`. No token is attached to that request (the documentation needs no authorization header). Redirects are not followed (knowledge "Credentials may follow a redirect only within the domain that started the request").
   - Result `{"file_id", "channel", "ts"?}`. A file attached in a thread cannot be broadcast to the channel (RFP §7), so there is no such argument.

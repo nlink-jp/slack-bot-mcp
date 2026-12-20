@@ -177,7 +177,7 @@ app_token = "xapp-…"              # watch に使うときだけ
   - `message_ts` を渡すと、その 1 件の `text` を `text_offset`（既定 0）から 16,000 文字返し、続きがあれば `next_offset` を付ける。チャンネルの投稿も、`thread_ts` に同じ `ts` を渡せば読める。
 - **`search_joined`** `{query, channels?, days?, limit?}`
   - `query` は 1〜200 文字。大文字小文字を区別しない部分一致（Unicode の小文字にそろえて比べる）。
-  - `channels` は 20 個まで。省けば、ボットが入っているチャンネルと DM すべて（`users.conversations`）。ただし Slackbot（`USLACKBOT`）との DM は除く。一覧には出るが、ボットのトークンでは読めない（段 3 の確かめ）。
+  - `channels` は 20 個まで。省けば、ボットが入っているチャンネルと DM のうち、一覧の権限（`…:read`）と読む権限（`…:history`）の両方がある種類のものすべて（`users.conversations`。アーカイブされたものは除く）。読む権限だけがある種類は探さず、`note` でその種類を伝える（`channels` で名指せば読める）。Slackbot（`USLACKBOT`）との DM も除く。一覧には出るが、ボットのトークンでは読めない（段 3 の確かめ）。
   - `days` は 1〜30、既定 7。`limit` は 1〜100、既定 20。
   - 1 回の呼び出しで、Slack の呼び出しは 40 回まで、読む投稿は 5,000 件まで。どちらかに当たったら止め、`incomplete: {"reason": "call_cap"|"message_cap"|"rate_limited", "channels_unread": [...]}` を付ける。
   - スレッドの中の返事は読まない（`conversations.history` が返さない）。説明に書く。
@@ -195,6 +195,7 @@ app_token = "xapp-…"              # watch に使うときだけ
   - ファイルはマシンの外へ出るので、`OutboundPath` で判定する（資格情報の床と守る場所を断る）。外へ出るもの・リンク・ふつうのファイルでないものも断る。Slack の文に仕込まれた指示で、設定ファイル（すべてのプロファイルのトークン）を投稿させる道を塞ぐためである（独立の検証の所見 3）。
   - 開いた後で、開いたファイルが実際にどこにあるかを OS に問い（macOS は F_GETPATH、Linux は `/proc/self/fd`）、そのパスでもう一度判定する：`work_dir` の中にあり、`OutboundPath` を通ること。確かめてから開くまでの間に、途中のフォルダをリンクにすり替えられる隙を塞ぐためである（コミット 8866a08 の自動の確認）。
   - 大きさは 50 MiB まで。`title` は 255 文字まで、`initial_comment` は 4,000 文字まで。
+  - `thread_ts` は、`post_message` と同じく、送る前にそのメッセージがあるかを確かめ、無ければ何も送らずに断る（独立の検証の所見。Slack の `files.completeUploadExternal` が無い親をどう扱うかは実測していないので、確かめてから送る）。
   - `files.getUploadURLExternal`（`filename`・`length`）→ 返された URL へ本体を送る → `files.completeUploadExternal`（`files`・`channel_id`・`thread_ts`・`initial_comment`）。
   - 返された URL は `https` で、ホストが `files.slack.com` のときだけ送る。その送信にはトークンを付けない（文書では認可の見出しは要らない）。リダイレクトはたどらない（ナレッジ「資格情報がリダイレクトを追ってよいのは、要求を開始したドメインの内側だけ」）。
   - 結果 `{"file_id", "channel", "ts"?}`。スレッドに添えたファイルはチャンネルへの同時投稿にできない（RFP §7）ので、その引数は持たない。

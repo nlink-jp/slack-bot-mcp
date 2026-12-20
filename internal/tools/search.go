@@ -102,9 +102,10 @@ func (h *handlers) searchJoined(ctx context.Context, a joinedArgs) (any, error) 
 	named := len(a.Channels) > 0
 	channels := a.Channels
 	var stop *errCap
+	var unlisted []string
 	if !named {
 		var err error
-		channels, err = h.joinedChannels(call)
+		channels, unlisted, err = h.joinedChannels(call)
 		var ec errCap
 		if errors.As(err, &ec) {
 			return joinedResult{Messages: []foundMessage{}, Incomplete: &incomplete{Reason: ec.reason, ChannelsUnread: []string{}}}, nil
@@ -182,12 +183,18 @@ func (h *handlers) searchJoined(ctx context.Context, a joinedArgs) (any, error) 
 	for _, m := range out.Messages {
 		truncated = truncated || m.TextTruncated
 	}
-	if truncated {
-		out.Note = truncatedNote
+	var notes []string
+	if len(unlisted) > 0 {
+		notes = append(notes, "not searched: "+strings.Join(unlisted, ", ")+" (the bot may read them but lacks the permission to list them; name them in channels)")
 	}
+	if truncated {
+		notes = append(notes, truncatedNote)
+	}
+	out.Note = strings.Join(notes, "; ")
 	out.TruncatedFields = t.list()
 	if tooLarge(out) {
-		out.Note = "the result was too large, so the oldest matches were left out: search again with a lower limit"
+		notes = append(notes, "the result was too large, so the oldest matches were left out: search again with a lower limit")
+		out.Note = strings.Join(notes, "; ")
 		dropped, err := fitList(&out, &out.Messages)
 		if err != nil {
 			return nil, mcptool.NewError(toolerr.CodeResponseTooLarge, "even one message does not fit in a result; read it with read_thread's message_ts")
@@ -198,29 +205,32 @@ func (h *handlers) searchJoined(ctx context.Context, a joinedArgs) (any, error) 
 }
 
 // joinedChannels lists the channels and DMs the bot is in, of the kinds it
-// may both list and read.
-func (h *handlers) joinedChannels(call func(slackapi.Method, slackapi.Args) (*slackapi.Response, error)) ([]string, error) {
+// may both list and read, leaving out archived ones. unlisted names the
+// kinds it may read but not list.
+func (h *handlers) joinedChannels(call func(slackapi.Method, slackapi.Args) (*slackapi.Response, error)) (ids, unlisted []string, err error) {
 	var kinds []string
 	for _, k := range []struct{ kind, read, history string }{
 		{"public_channel", "channels:read", "channels:history"},
 		{"private_channel", "groups:read", "groups:history"},
 		{"im", "im:read", "im:history"},
 	} {
-		if h.scopes[k.read] && h.scopes[k.history] {
+		switch {
+		case h.scopes[k.read] && h.scopes[k.history]:
 			kinds = append(kinds, k.kind)
+		case h.scopes[k.history]:
+			unlisted = append(unlisted, map[string]string{"public_channel": "public channels", "private_channel": "private channels", "im": "DMs"}[k.kind])
 		}
 	}
 	if len(kinds) == 0 {
-		return nil, nil
+		return nil, unlisted, nil
 	}
-	var out []string
 	cursor := ""
 	for {
 		args := slackapi.Args{"types": strings.Join(kinds, ","), "limit": 200, "exclude_archived": true}
 		setIf(args, "cursor", cursor)
 		resp, err := call(slackapi.UsersConversations, args)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		var raw struct {
 			Channels []channel `json:"channels"`
@@ -229,17 +239,17 @@ func (h *handlers) joinedChannels(call func(slackapi.Method, slackapi.Args) (*sl
 			} `json:"response_metadata"`
 		}
 		if err := resp.Decode(&raw); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, c := range raw.Channels {
 			// The DM with Slackbot is listed but cannot be read with a bot
 			// token: skipping it saves a call of the 40.
 			if channelID.MatchString(c.ID) && !(c.IsIM && c.User == events.Slackbot) {
-				out = append(out, c.ID)
+				ids = append(ids, c.ID)
 			}
 		}
 		if raw.Meta.NextCursor == "" || raw.Meta.NextCursor == cursor {
-			return out, nil
+			return ids, unlisted, nil
 		}
 		cursor = raw.Meta.NextCursor
 	}
