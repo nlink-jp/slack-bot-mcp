@@ -111,6 +111,11 @@ func New(o Options) *Sink {
 		// it may have given, so none is given twice (design §6.1).
 		saved.Seq = time.Now().UnixMilli()
 		o.Log(fmt.Sprintf("los: %s could not be read; seq goes on from %d", state.SeqFile, saved.Seq))
+		// Kept at once: a stop before the next notice must not find no
+		// seq.json and start from the queue again.
+		if err := o.Dir.Write(state.SeqFile, map[string]int64{"seq": saved.Seq}); err != nil {
+			o.Log(fmt.Sprintf("los: cannot write %s: %v", state.SeqFile, err))
+		}
 	}
 	s.seq = max(saved.Seq, s.queue.LastSeq())
 	return s

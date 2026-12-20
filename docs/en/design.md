@@ -290,7 +290,7 @@ The only client the `watch` package uses is `slackapi.Reader` (§2.4).
 
 ### 4.7 State files
 
-Kept in the state directory (all 0600; written to a temporary file, `fsync`ed, then renamed; `queue.jsonl` alone is appended to one entry at a time and `fsync`ed, because rewriting up to 256 MiB for each entry is too heavy, and taking an entry off its front rewrites it as the others are written. An append that fails is cut off again. A last line without its newline was being appended when the watch stopped: it is dropped if it does not read, and the file is written again; its event was not yet acknowledged to Slack, so Slack sends it again or the read-back finds it):
+Kept in the state directory (all 0600; written to a temporary file, `fsync`ed, then renamed; `queue.jsonl` alone is appended to one entry at a time and `fsync`ed, because rewriting up to 256 MiB for each entry is too heavy, and taking an entry off its front rewrites it as the others are written. An append that fails is cut off again. A last line without its newline was being appended when the watch stopped: it is dropped if it does not read, and either way the file is written again to end in a newline, so the next append does not join it. If that rewrite or a cut-back fails, the next append writes the whole file first. The cut entry's event was not yet acknowledged to Slack, so Slack sends it again or the read-back finds it):
 
 | File | Contents | Bound |
 |---|---|---|
@@ -378,7 +378,7 @@ When another connection of the same app (another watch) exists, each notice reac
 - `occurred_at`: from `ts` (UTC) for replies, mentions and DMs. For reactions, from `event_ts` when live, omitted when read again.
 - If `text` exceeds 16 KiB, cut it to 16 KiB (at a UTF-8 boundary) and put the whole text in `original` (base64). Slack text is at most 40,000 characters (RFP §7), at most 160 KB in UTF-8, so the whole text always fits (inside los's 1 MiB bound).
 - Reaction name rewriting: `+1` → `thumbsup` (keeping `::skin-tone-N`). Then any byte not in `[A-Za-z0-9._:-]` becomes `.` and two hex digits. A name over 128 characters is not sent and is noted on standard error.
-- `seq` counts up from 1 and is kept in the state.
+- `seq` counts up from 1 and is kept in the state. When `seq.json` is there but cannot be read, it goes on from the current time in milliseconds, past any number given before, and that value is written to `seq.json` at once (so a stop before the next notice does not take it back).
 
 **Delivery queue:** a notice is appended to `queue.jsonl` before Slack is acknowledged. Notices are sent one at a time from the head of the queue, waiting for `ack` or `reject`. On `ack` or `reject` (the reason noted on standard error) it is removed. After a restart, sending resumes from the head (with the same `seq`). When the queue reaches 10,000 entries or 256 MiB, new notices are not appended and Slack is not acknowledged. Slack resends; so that what exhausts the resends is picked up by the next reading-again, `uncovered_since` is moved back to that notice's time (§4.5).
 

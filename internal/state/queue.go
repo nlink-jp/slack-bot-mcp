@@ -33,6 +33,9 @@ type Queue struct {
 	bytes    int64
 	maxItems int
 	maxBytes int64
+	// dirty: the file may end in a cut line (a rewrite or a cut-back
+	// failed); the next Append writes it whole first.
+	dirty bool
 }
 
 // QueueItem is one queued stimulus.
@@ -61,6 +64,7 @@ func (d *Dir) OpenQueue(maxItems int, maxBytes int64) *Queue {
 			d.Log(fmt.Sprintf("state: %s ended in a cut line; it is written again without it", QueueFile))
 			if err := d.WriteBytes(QueueFile, q.encode(q.items)); err != nil {
 				d.Log(fmt.Sprintf("state: cannot write %s again: %v", QueueFile, err))
+				q.dirty = true
 			}
 		}
 	}
@@ -162,6 +166,12 @@ func (q *Queue) Append(it QueueItem) error {
 	if bytes.IndexByte(it.Line, '\n') >= 0 {
 		return errors.New("a queue line holds a newline")
 	}
+	if q.dirty {
+		if err := q.d.WriteBytes(QueueFile, q.encode(q.items)); err != nil {
+			return err
+		}
+		q.dirty = false
+	}
 	f, err := os.OpenFile(filepath.Join(q.d.path, QueueFile), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
@@ -174,8 +184,8 @@ func (q *Queue) Append(it QueueItem) error {
 		if err == nil {
 			err = f.Sync()
 		}
-		if err != nil {
-			f.Truncate(size)
+		if err != nil && f.Truncate(size) != nil {
+			q.dirty = true
 		}
 	}
 	if cerr := f.Close(); err == nil {

@@ -196,6 +196,12 @@ func TestQueueSurvivesARestartWithTheSameSeq(t *testing.T) {
 	os.WriteFile(filepath.Join(path, state.SeqFile), []byte("{"), 0o600)
 	dir, _ = state.Open(path)
 	s, sv = start(t, dir, Options{})
+	// It stops before sending anything, and starts once more.
+	sv.cancel()
+	<-sv.done
+	dir.Close()
+	dir, _ = state.Open(path)
+	s, sv = start(t, dir, Options{})
 	s.Offer(reply("1797744425.000005", "e"))
 	if m := sv.next(); m["seq"].(float64) <= 4 {
 		t.Fatalf("seq after a broken seq.json: %v", m)

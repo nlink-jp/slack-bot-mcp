@@ -177,4 +177,19 @@ func TestBrokenQueueIsSetAside(t *testing.T) {
 	if len(logs) != 1 || strings.Contains(logs[0], "aside") {
 		t.Errorf("logs %q", logs)
 	}
+	// The rewrite fails: the cut line stays on disk, and the next append
+	// writes the file whole before adding to it.
+	os.WriteFile(path, []byte(`{"seq":1}`+"\n"+`{"seq":2,"te`), 0o600)
+	os.Chmod(d.Path(), 0o500)
+	q = d.OpenQueue(10, 1<<30)
+	os.Chmod(d.Path(), 0o700)
+	if !q.dirty {
+		t.Fatal("a failed rewrite was not remembered")
+	}
+	if err := q.Append(line(2, "x")); err != nil {
+		t.Fatal(err)
+	}
+	if q = d.OpenQueue(10, 1<<30); q.Len() != 2 || q.LastSeq() != 2 {
+		t.Errorf("after appending past a cut line: %d entries, last %d", q.Len(), q.LastSeq())
+	}
 }
