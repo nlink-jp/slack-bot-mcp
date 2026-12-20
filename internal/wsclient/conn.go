@@ -425,8 +425,8 @@ func (c *Conn) writeLoop() {
 }
 
 // watchLoop pings every PingInterval and ends a connection that does not
-// answer (design §5.3). After a sleep, the ticker fires late and the first
-// ping finds the connection dead.
+// answer (design §5.3): a connection the network silently dropped is found
+// dead by the next ping.
 func (c *Conn) watchLoop() {
 	tick := time.NewTicker(c.o.PingInterval)
 	defer tick.Stop()
