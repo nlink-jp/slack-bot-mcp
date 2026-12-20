@@ -51,6 +51,7 @@ func TestDoctorGood(t *testing.T) {
 	}
 	for _, want := range []string{
 		"slack-bot-mcp " + Version,
+		"(mode 600)",
 		"bot token from profile dev in",
 		"workspace Test Team, bot user testbot (U0TEST01), bot B0TEST01",
 		"reactions:write — without it: add_reaction",
@@ -90,6 +91,21 @@ func TestDoctorFailures(t *testing.T) {
 	out.Reset()
 	if doctor(context.Background(), env, config.Request{}, fakeAuth(t, "", authOK), nil, &out) || !strings.Contains(out.String(), "chmod 600") {
 		t.Errorf("mode 644:\n%s", out.String())
+	}
+	// With the token in an environment variable, mcp would not read that
+	// file: doctor says the file fails and goes on to check the token.
+	env.Getenv = func(k string) string {
+		if k == "BOT" {
+			return testBot
+		}
+		return ""
+	}
+	out.Reset()
+	if doctor(context.Background(), env, config.Request{BotEnv: "BOT"}, fakeAuth(t, "chat:write", authOK), nil, &out) {
+		t.Error("a settings file others can read passed")
+	}
+	if s := out.String(); !strings.Contains(s, "chmod 600") || !strings.Contains(s, "bot token from the environment variable BOT") || !strings.Contains(s, "workspace Test Team") {
+		t.Errorf("tokens from the environment with a bad settings file:\n%s", s)
 	}
 }
 

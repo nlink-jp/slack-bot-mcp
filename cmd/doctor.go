@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 
@@ -55,9 +56,11 @@ var toolScopes = map[string][]string{
 	"channels:history":   {"read_channel, read_thread and search_joined for public channels", "the watch's mentions in public channels"},
 	"groups:history":     {"read_channel, read_thread and search_joined for private channels", "the watch's mentions in private channels"},
 	"im:history":         {"read_channel, read_thread and search_joined for DMs", "the watch's DMs"},
-	"channels:read":      {"list_channels for public channels"},
-	"groups:read":        {"list_channels for private channels"},
-	"im:read":            {"list_channels for DMs"},
+	"channels:read":      {"list_channels for public channels", "search_joined's default search and the watch's read-back of mentions in public channels"},
+	"groups:read":        {"list_channels for private channels", "search_joined's default search and the watch's read-back of mentions in private channels"},
+	"im:read":            {"list_channels for DMs", "search_joined's default search and the watch's read-back of DMs"},
+	"reactions:read":     {"the watch's reactions"},
+	"app_mentions:read":  {"the watch's mention events (mentions in channels whose history the bot reads still arrive)"},
 	"users:read":         {"get_user"},
 	"files:write":        {"upload_file"},
 	"search:read.public": {"search_slack"},
@@ -80,10 +83,11 @@ func doctor(ctx context.Context, env config.Env, req config.Request, opts slacka
 	} else if path == "" {
 		fmt.Fprintf(out, "     no settings file (looked in %s)\n", strings.Join(config.SearchPaths(env), ", "))
 	} else if _, err := config.Read(path); err != nil {
+		// Not the end: tokens named by environment variables do not
+		// read the file, as mcp and watch would not (design §1.5).
 		say(false, "settings file: %v", err)
-		return false
-	} else {
-		say(true, "settings file %s (mode 600)", path)
+	} else if fi, err := os.Stat(path); err == nil {
+		say(true, "settings file %s (mode %o)", path, fi.Mode().Perm())
 	}
 	tok, err := config.Resolve(env, req)
 	if err != nil {
