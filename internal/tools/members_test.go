@@ -13,6 +13,7 @@ import (
 	"github.com/nlink-jp/mcptool/tooltest"
 
 	"github.com/nlink-jp/slack-bot-mcp/internal/ratewin"
+	"github.com/nlink-jp/slack-bot-mcp/internal/slackapi"
 	"github.com/nlink-jp/slack-bot-mcp/internal/toolerr"
 )
 
@@ -254,7 +255,7 @@ func TestUsersShareTheWindow(t *testing.T) {
 // call inside the bound.
 func TestListMembersOwnTime(t *testing.T) {
 	old := membersBound
-	membersBound = 100 * time.Millisecond
+	membersBound = time.Second
 	t.Cleanup(func() { membersBound = old })
 	var mu sync.Mutex
 	blocked := "users.info"
@@ -263,8 +264,7 @@ func TestListMembersOwnTime(t *testing.T) {
 		b := method == blocked
 		mu.Unlock()
 		if b {
-			<-ctx.Done()
-			return ctx.Err()
+			return blockUntilDone(t, ctx)
 		}
 		return nil
 	}
@@ -279,8 +279,22 @@ func TestListMembersOwnTime(t *testing.T) {
 	mu.Unlock()
 	start := time.Now()
 	r := tooltest.Call(t, openGate(t, f, all, gate), "list_members", `{"channel":"C0TEST01"}`)
-	if !r.IsError || time.Since(start) > time.Second {
-		t.Fatalf("a cut check of membership: error %v after %v", r.IsError, time.Since(start))
+	if !r.IsError || time.Since(start) > 5*time.Second || !strings.Contains(fmt.Sprint(r.Content), "bound of") {
+		t.Fatalf("a cut check of membership: %v after %v", r.Content, time.Since(start))
+	}
+
+	// The caller giving up during the check is the cancelled error.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.answers["users.conversations"] = func(map[string]any) string {
+		cancel()
+		time.Sleep(50 * time.Millisecond)
+		return `{"ok":true,"channels":[{"id":"C0TEST01"}],"response_metadata":{"next_cursor":""}}`
+	}
+	srv := f.serve(t)
+	h := &handlers{slack: Slack{Read: slackapi.NewReader(token, slackapi.Options{BaseURL: srv.URL})}, scopes: scopeSet(all)}
+	if _, err := h.listMembers(ctx, membersArgs{Channel: "C0TEST01"}); err == nil || !strings.Contains(err.Error(), "the call was cancelled") {
+		t.Fatalf("err %v", err)
 	}
 }
 

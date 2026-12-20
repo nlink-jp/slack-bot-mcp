@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -78,7 +79,7 @@ func (h *handlers) listMembers(ctx context.Context, a membersArgs) (any, error) 
 		return h.slack.Read.Call(own, m, args)
 	}, false)
 	if err != nil {
-		return nil, toolerr.FromSlack(err)
+		return nil, membersErr(ctx, own, err)
 	}
 	if !slices.Contains(joined, a.Channel) {
 		return nil, mcptool.NewError(toolerr.CodeNotInChannel, "the bot is not in that conversation, or it is of a kind the bot may not list; list_members reads only conversations the bot is in").With("argument", "channel")
@@ -88,7 +89,7 @@ func (h *handlers) listMembers(ctx context.Context, a membersArgs) (any, error) 
 	setIf(args, "cursor", cursor)
 	resp, err := h.slack.Read.Call(own, slackapi.ConversationsMembers, args)
 	if err != nil {
-		return nil, toolerr.FromSlack(err)
+		return nil, membersErr(ctx, own, err)
 	}
 	var raw struct {
 		Members []string `json:"members"`
@@ -123,10 +124,14 @@ func (h *handlers) listMembers(ctx context.Context, a membersArgs) (any, error) 
 			u, err := h.lookUp(own, id)
 			if err != nil {
 				if ctx.Err() != nil {
-					return nil, mcptool.NewError(toolerr.CodeUnreachable, "the call was cancelled")
+					return nil, errCancelled()
 				}
 				var se *slackapi.Error
 				if errors.As(err, &se) && (se.Kind == slackapi.KindAuth || se.Kind == slackapi.KindMissingScope) {
+					return nil, toolerr.FromSlack(err)
+				}
+				if errors.As(err, &se) && se.Deadline && callersDeadlineFirst(ctx, own) {
+					// The wait not made is the caller's (§2.2).
 					return nil, toolerr.FromSlack(err)
 				}
 				if (errors.As(err, &se) && se.Kind == slackapi.KindRateLimited) || own.Err() != nil {
@@ -160,4 +165,35 @@ func (h *handlers) listMembers(ctx context.Context, a membersArgs) (any, error) 
 		out.Note += emptyPageNote
 	}
 	return out, nil
+}
+
+func errCancelled() error {
+	return mcptool.NewError(toolerr.CodeUnreachable, "the call was cancelled")
+}
+
+// membersErr names what cut the check of membership or the read of
+// members: the caller, list_members' own bound, or Slack.
+func membersErr(ctx, own context.Context, err error) error {
+	if ctx.Err() != nil {
+		return errCancelled()
+	}
+	var se *slackapi.Error
+	if errors.As(err, &se) && se.Deadline && callersDeadlineFirst(ctx, own) {
+		return toolerr.FromSlack(err)
+	}
+	if own.Err() != nil || (errors.As(err, &se) && se.Deadline) {
+		return mcptool.NewError(toolerr.CodeUnreachable, fmt.Sprintf("list_members' bound of %d seconds was reached before the members were read; call again later", MembersSeconds))
+	}
+	return toolerr.FromSlack(err)
+}
+
+// callersDeadlineFirst reports whether the caller's deadline is not after
+// the tool's own: a wait refused then is the caller's (design §2.2).
+func callersDeadlineFirst(caller, own context.Context) bool {
+	cd, ok := caller.Deadline()
+	if !ok {
+		return false
+	}
+	od, ok := own.Deadline()
+	return ok && !cd.After(od)
 }

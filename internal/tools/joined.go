@@ -176,13 +176,7 @@ func (h *handlers) searchJoined(ctx context.Context, a joinedArgs) (any, error) 
 		if err := s.gone(); err != nil {
 			return nil, err
 		}
-		listCall := func(m slackapi.Method, args slackapi.Args) (*slackapi.Response, error) {
-			if r := s.channelCap(half); r != "" {
-				return nil, errCap{r}
-			}
-			return s.call(half, m, args)
-		}
-		channels, unlisted, err = h.joinedChannels(listCall, true)
+		channels, unlisted, err = h.joinedChannels(s.listPage(half), true)
 		if err != nil {
 			var ec errCap
 			r := ""
@@ -373,6 +367,20 @@ func (s *joinedSearch) call(ctx context.Context, m slackapi.Method, args slackap
 }
 
 // channelCap is the bound the channel stage has reached: half of each.
+// listPage reads one page of the bot's channels in the channel stage. The
+// caller gone is checked before the bounds: half ends with the caller too.
+func (s *joinedSearch) listPage(stage context.Context) func(slackapi.Method, slackapi.Args) (*slackapi.Response, error) {
+	return func(m slackapi.Method, args slackapi.Args) (*slackapi.Response, error) {
+		if err := s.gone(); err != nil {
+			return nil, err
+		}
+		if r := s.channelCap(stage); r != "" {
+			return nil, errCap{r}
+		}
+		return s.call(stage, m, args)
+	}
+}
+
 func (s *joinedSearch) channelCap(stage context.Context) string {
 	switch {
 	case s.calls >= s.callCap/2:
@@ -411,10 +419,8 @@ func (s *joinedSearch) stop(stage context.Context, err error) (string, error) {
 			// The stage's deadline is the earlier of the tool's and the
 			// caller's: when it is the caller's, the wait not made is the
 			// caller's, and it gets the error.
-			if cd, ok := s.caller.Deadline(); ok {
-				if sd, ok := stage.Deadline(); ok && !cd.After(sd) {
-					return "", toolerr.FromSlack(err)
-				}
+			if callersDeadlineFirst(s.caller, stage) {
+				return "", toolerr.FromSlack(err)
 			}
 			return "time_cap", nil
 		}
@@ -524,7 +530,7 @@ func (s *joinedSearch) result(unreadChannels []string, unreadThreads []parent, u
 		notes = append(notes, "the list of the bot's channels could not be read to its end, so no channel was searched: search again, or name channels")
 	}
 	if s.channelsSkipped > 0 {
-		notes = append(notes, fmt.Sprintf("%d channels could not be read (the bot left, or it may not read that kind) and were skipped", s.channelsSkipped))
+		notes = append(notes, fmt.Sprintf("%d channels could not be read to their end (the bot left, or it may not read that kind) and were skipped; matches in what was read before are kept", s.channelsSkipped))
 	}
 	if s.skipped > 0 {
 		notes = append(notes, fmt.Sprintf("%d threads could not be read (deleted, or the bot left the channel) and were skipped", s.skipped))

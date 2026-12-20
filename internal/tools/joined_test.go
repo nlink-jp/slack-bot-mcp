@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -643,72 +644,107 @@ func TestSearchJoinedCallerGoneDuringACall(t *testing.T) {
 	h := &handlers{slack: Slack{Read: slackapi.NewReader(token, slackapi.Options{BaseURL: srv.URL})}, scopes: scopeSet(all)}
 	q := "words"
 	out, err := h.searchJoined(ctx, joinedArgs{Query: &q, Channels: []string{"C0TEST01"}})
-	if err == nil {
-		t.Fatalf("a result after the caller gave up: %+v", out)
+	if err == nil || !strings.Contains(err.Error(), "cancelled") {
+		t.Fatalf("err %v, result %+v", err, out)
+	}
+}
+
+// blockUntilDone is a gate's wait for its ctx to end, failing the test
+// rather than hanging when no bound ends it.
+func blockUntilDone(t *testing.T, ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(10 * time.Second):
+		t.Error("no bound ended the wait")
+		return context.DeadlineExceeded
 	}
 }
 
 // The tool's own time: the channel stage moves on at half of max_seconds,
-// and the thread stage stops at all of it, with time_cap (§3.4).
+// and the thread stage stops at all of it, with time_cap (§3.4). The
+// deadlines are read from the calls' contexts, not from the clock.
 func TestSearchJoinedOwnTime(t *testing.T) {
 	old := searchSecond
-	searchSecond = 20 * time.Millisecond // max_seconds 10: 100 ms, then 200 ms
+	searchSecond = 100 * time.Millisecond // max_seconds 10: 0.5 s, then 1 s
 	t.Cleanup(func() { searchSecond = old })
 	w := newWorld()
 	w.thread("C0TEST01", ts(100), "parent", ts(1)+"|reply words")
 	w.history["C0TEST02"] = []string{msg(ts(2), "U0TEST01", "words")}
-	block := map[string]bool{"conversations.history/C0TEST02": true}
 	var mu sync.Mutex
+	n := 0
+	var historyDL, repliesDL time.Time
+	blockReplies := false
 	gate := func(ctx context.Context, method string) error {
 		mu.Lock()
-		b := block[method]
+		dl, _ := ctx.Deadline()
+		block := false
+		switch method {
+		case "conversations.history":
+			n++
+			if n == 2 { // C0TEST02's
+				historyDL, block = dl, true
+			}
+		case "conversations.replies":
+			repliesDL, block = dl, blockReplies
+		}
 		mu.Unlock()
-		if b {
-			<-ctx.Done()
-			return ctx.Err()
+		if block {
+			return blockUntilDone(t, ctx)
 		}
 		return nil
 	}
 	f := w.fake()
-	// The gate does not see the channel: the second history call is
-	// C0TEST02's.
-	n := 0
-	gateCh := func(ctx context.Context, method string) error {
-		if method == "conversations.history" {
-			mu.Lock()
-			n++
-			first := n == 1
-			mu.Unlock()
-			if !first {
-				return gate(ctx, method+"/C0TEST02")
-			}
-		}
-		return gate(ctx, method)
-	}
-	start := time.Now()
-	out := searchOK(t, openGate(t, f, all, gateCh), `{"query":"words","channels":["C0TEST01","C0TEST02"],"max_seconds":10}`)
+	out := searchOK(t, openGate(t, f, all, gate), `{"query":"words","channels":["C0TEST01","C0TEST02"],"max_seconds":10}`)
 	if out.Incomplete == nil || out.Incomplete.Reason != "time_cap" || strings.Join(out.Incomplete.ChannelsUnread, ",") != "C0TEST02" || len(out.Incomplete.ThreadsUnread) != 0 {
 		t.Fatalf("half: incomplete %+v", out.Incomplete)
 	}
 	if tsList(out.Messages) != "C0TEST01:"+ts(1) {
 		t.Errorf("the thread stage did not run after half the time: found %s", tsList(out.Messages))
 	}
-	if d := time.Since(start); d > 190*time.Millisecond {
-		t.Errorf("took %v: the thread stage waited for all of max_seconds", d)
+	if d := repliesDL.Sub(historyDL); d < 450*time.Millisecond || d > 550*time.Millisecond {
+		t.Errorf("the thread stage's deadline is %v after the channel stage's, want half of max_seconds", d)
 	}
 
 	// The thread stage stops at all of max_seconds.
 	mu.Lock()
-	block = map[string]bool{"conversations.replies": true}
-	n = 0
+	n, blockReplies = 0, true
 	mu.Unlock()
-	start = time.Now()
 	out = searchOK(t, openGate(t, f, all, gate), `{"query":"words","channels":["C0TEST01"],"max_seconds":10}`)
 	if out.Incomplete == nil || out.Incomplete.Reason != "time_cap" || len(out.Incomplete.ThreadsUnread) != 1 {
 		t.Fatalf("all: incomplete %+v", out.Incomplete)
 	}
-	if d := time.Since(start); d < 180*time.Millisecond {
-		t.Errorf("stopped after %v, before max_seconds", d)
+}
+
+// Between two pages of the channel list, the caller gone is an error, not
+// time_cap (the half deadline ends with the caller's ctx).
+func TestListPageCallerGone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s := &joinedSearch{caller: ctx, callCap: 30}
+	_, err := s.listPage(ctx)(slackapi.ConversationsHistory, nil)
+	var ec errCap
+	if err == nil || errors.As(err, &ec) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+// The caller giving up while the channels are listed is an error too.
+func TestSearchJoinedCallerGoneWhileListing(t *testing.T) {
+	w := newWorld()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := w.fake()
+	f.answers["users.conversations"] = func(map[string]any) string {
+		cancel()
+		return `{"ok":true,"channels":[{"id":"C0TEST01"}],"response_metadata":{"next_cursor":"bmV4dA=="}}`
+	}
+	srv := f.serve(t)
+	h := &handlers{slack: Slack{Read: slackapi.NewReader(token, slackapi.Options{BaseURL: srv.URL})}, scopes: scopeSet(all)}
+	q := "words"
+	out, err := h.searchJoined(ctx, joinedArgs{Query: &q})
+	if err == nil || !strings.Contains(err.Error(), "cancelled") {
+		t.Fatalf("err %v, result %+v", err, out)
 	}
 }
 
@@ -726,10 +762,15 @@ func TestSearchJoinedCallersDeadline(t *testing.T) {
 	if out, err := h.searchJoined(ctx, joinedArgs{Query: &q, Channels: []string{"C0TEST01"}}); err == nil {
 		t.Fatalf("a result: %+v", out)
 	}
+	// With no deadline from the caller (as MCP calls come), it is time_cap.
+	out, err := h.searchJoined(context.Background(), joinedArgs{Query: &q, Channels: []string{"C0TEST01"}})
+	if err != nil || out.(joinedResult).Incomplete == nil || out.(joinedResult).Incomplete.Reason != "time_cap" {
+		t.Fatalf("no deadline: err %v out %+v", err, out)
+	}
 	// With the caller's deadline after the tool's own, it is time_cap.
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel2()
-	out, err := h.searchJoined(ctx2, joinedArgs{Query: &q, Channels: []string{"C0TEST01"}})
+	out, err = h.searchJoined(ctx2, joinedArgs{Query: &q, Channels: []string{"C0TEST01"}})
 	if err != nil || out.(joinedResult).Incomplete == nil || out.(joinedResult).Incomplete.Reason != "time_cap" {
 		t.Fatalf("err %v out %+v", err, out)
 	}
