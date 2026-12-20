@@ -1,6 +1,6 @@
 # Architecture: slack-bot-mcp
 
-> Status: Approved (2026-12-20)
+> Status: Revision awaiting approval (approved 2026-12-20; revised the same day for los's `split_delivery`)
 > Requirements: [RFP](slack-bot-mcp-rfp.md) (approved 2026-12-20, approved again after revision)
 > Measurements relied on: [measurement record](work/2026-12-20-slack-measurements.md)
 
@@ -180,7 +180,8 @@ RFP §2 named `~/.config/slack-bot-mcp/config.toml`. Following the knowledge ent
 - Environment variables with fixed names (`SLACK_BOT_TOKEN` and the like) are not read unless named. The organization's slack-router uses the same names for another bot's tokens; if present, they would silently replace an explicit `--profile` with another bot.
 - The kind prefix: los accepts as return-path notices only replies and reactions whose kind prefix matches the registration's `means` (the means name). The supervisor chooses the means name, so it is passed with `--means <name>` (default `slack`).
 - Stimulus fields: los accepts only the fields the supervisor declared in the registration. `<means>.reply` and `<means>.reaction` send only los's standard fields. The fields of `<means>.mention` and `<means>.dm` are as RFP §2, and the README gives a registration example.
-- `health`: a fetching failure is sent as `ok: false` with a reason from the closed list, and recovery as `ok: true` (los's implementation accepts `ok: true` without a reason; the contract text does not say so, which goes into the issue drafts).
+- `health`: fetching failures, and notices being split (`split_delivery`; detailed design §5.6), are sent as `ok: false` with a reason from the closed list, and recovery as `ok: true` (los design §11.1). `split_delivery` is sent only when the cause can be named with certainty, because los tells the supervisor at once on receiving it.
+- Keys: the connector and the output MCP server may name the same bot token (los dropped its rule of separate keys for reading and output).
 
 ## 6. Knowledge entries that constrain the design
 
