@@ -539,3 +539,48 @@ func TestProbe(t *testing.T) {
 		t.Errorf("err %v", err)
 	}
 }
+
+// A connection that lived ResetAfter starts the backoff over; one that did
+// not goes on counting (design §5.5).
+func TestBackoffResetsAfterALongConnection(t *testing.T) {
+	f := &fakeSlack{open: func(n int) string {
+		if n == 1 {
+			return `{"ok":false,"error":"internal_error"}` // the count starts at 1
+		}
+		return ""
+	}, scripts: []func(*wstest.Peer){
+		nil,
+		func(p *wstest.Peer) { // lives past ResetAfter
+			p.Text(`{"type":"hello","num_connections":1}`)
+			time.Sleep(300 * time.Millisecond)
+		},
+		func(p *wstest.Peer) { // dies at once
+			p.Text(`{"type":"hello","num_connections":1}`)
+			time.Sleep(20 * time.Millisecond)
+		},
+		func(p *wstest.Peer) {
+			p.Text(`{"type":"hello","num_connections":1}`)
+			p.Serve(nil)
+		},
+	}}
+	var mu sync.Mutex
+	var attempts []int
+	h := newRec()
+	run(t, f, h, func(o *Options) {
+		o.ResetAfter = 200 * time.Millisecond
+		o.Backoff = func(n int) time.Duration {
+			mu.Lock()
+			attempts = append(attempts, n)
+			mu.Unlock()
+			return 10 * time.Millisecond
+		}
+	})
+	eventually(t, "the third connection", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.opens >= 4 })
+	mu.Lock()
+	defer mu.Unlock()
+	// The failed open counts 1; the long connection starts over at 1; the
+	// short one after it counts 2.
+	if len(attempts) < 3 || attempts[0] != 1 || attempts[1] != 1 || attempts[2] != 2 {
+		t.Errorf("backoff attempts %v, want [1 1 2]", attempts)
+	}
+}

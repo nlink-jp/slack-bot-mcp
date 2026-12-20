@@ -63,6 +63,8 @@ type slack struct {
 	peers     chan *peer
 	convs     []map[string]any            // users.conversations
 	history   map[string][]map[string]any // channel → parents
+	hold      chan struct{}               // when set, conversations.replies waits for it
+	held      int                         // calls waiting on hold
 }
 
 type peer struct {
@@ -88,6 +90,17 @@ func (s *slack) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	q, _ := url.ParseQuery(string(body))
 	w.Header().Set("Content-Type", "application/json")
+	if method == "conversations.replies" {
+		s.mu.Lock()
+		hold := s.hold
+		if hold != nil {
+			s.held++
+		}
+		s.mu.Unlock()
+		if hold != nil {
+			<-hold
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch method {
@@ -808,4 +821,39 @@ func TestNoGapJustUnderSevenDays(t *testing.T) {
 			t.Errorf("a stop under 7 days reported %s", f)
 		}
 	}
+}
+
+// The connection dies while catchup runs: the finished catchup does not
+// clear uncovered_since, and the next connection reads back again (design
+// §4.5, §8.1).
+func TestConnectionDiesDuringCatchup(t *testing.T) {
+	clk := &clock{t: base}
+	sl := newSlack(t)
+	path := filepath.Join(t.TempDir(), "s")
+	post := tsAt(base.Add(-time.Hour))
+	watched := []events.Post{{Channel: ch, TS: post}}
+	r := start(t, sl, path, clk, nil)
+	sl.peer()
+	r.sink.watches <- watched
+	eventually(t, "the first catchup", func() bool { return sl.readBack() >= 1 && readCoverage(t, path) == nil })
+	r.end()
+
+	clk.Add(8 * time.Minute)
+	hold := make(chan struct{})
+	sl.mu.Lock()
+	sl.hold = hold
+	sl.mu.Unlock()
+	r = start(t, sl, path, clk, nil)
+	p := sl.peer()
+	r.sink.watches <- watched
+	eventually(t, "catchup waiting on Slack", func() bool { sl.mu.Lock(); defer sl.mu.Unlock(); return sl.held > 0 })
+	before := sl.readBack()
+	p.Close() // the connection dies in the middle
+	sl.peer() // and the watch connects again
+	sl.mu.Lock()
+	sl.hold = nil
+	sl.mu.Unlock()
+	close(hold)
+	eventually(t, "read back again after the second connection", func() bool { return sl.readBack() >= before+2 })
+	eventually(t, "uncovered_since cleared at last", func() bool { return readCoverage(t, path) == nil })
 }
