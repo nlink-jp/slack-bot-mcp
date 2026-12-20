@@ -6,6 +6,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -150,9 +151,18 @@ func Read(path string) (*File, error) {
 	if info.Size() > MaxFileSize {
 		return nil, fmt.Errorf("the settings file %s is larger than %d bytes", path, MaxFileSize)
 	}
-	data, err := os.ReadFile(path)
+	fh, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read the settings file %s: %v", path, pathErr(err))
+	}
+	defer fh.Close()
+	// The file may have grown since Lstat: read no more than the bound.
+	data, err := io.ReadAll(io.LimitReader(fh, MaxFileSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the settings file %s: %v", path, pathErr(err))
+	}
+	if len(data) > MaxFileSize {
+		return nil, fmt.Errorf("the settings file %s is larger than %d bytes", path, MaxFileSize)
 	}
 	var raw fileTOML
 	if _, err := toml.Decode(string(data), &raw); err != nil {
