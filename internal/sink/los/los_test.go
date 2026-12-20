@@ -378,3 +378,36 @@ func TestLinePastEightMiB(t *testing.T) {
 		t.Error("not logged")
 	}
 }
+
+// Mentions and DMs (design §6.1): author, channel, external_id, thread_ts and
+// action_token when there are, and the text.
+func TestMentionAndDMShape(t *testing.T) {
+	dir := openDir(t)
+	s, sv := start(t, dir, Options{Means: "slack"})
+	const tok = "1234567890.1234567890.abcdef"
+	if err := s.Offer(events.Notice{Kind: events.Mention, Channel: ch, TS: "1797744425.241149", User: "U0TESTHUMAN", Text: "<@U0TESTBOT> hi", ActionToken: tok}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Offer(events.Notice{Kind: events.DM, Channel: "D0TESTDM", TS: "1797744426.000001", ThreadTS: "1797744000.000001", User: "U0TESTHUMAN", Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	m := sv.next()
+	want := map[string]any{
+		"type": "stimulus", "seq": float64(1), "kind": "slack.mention", "dedup_key": "msg:" + ch + ":1797744425.241149",
+		"occurred_at": "2026-12-20T05:27:05Z", "text": "<@U0TESTBOT> hi",
+		"fields": map[string]any{"author": "U0TESTHUMAN", "channel": ch, "external_id": "1797744425.241149", "action_token": tok},
+	}
+	if b1, b2 := mustJSON(m), mustJSON(want); b1 != b2 {
+		t.Errorf("mention\n got %s\nwant %s", b1, b2)
+	}
+	sv.send(`{"type":"ack","seq":1}`)
+	m = sv.next()
+	want = map[string]any{
+		"type": "stimulus", "seq": float64(2), "kind": "slack.dm", "dedup_key": "msg:D0TESTDM:1797744426.000001",
+		"occurred_at": "2026-12-20T05:27:06Z", "text": "hello",
+		"fields": map[string]any{"author": "U0TESTHUMAN", "channel": "D0TESTDM", "external_id": "1797744426.000001", "thread_ts": "1797744000.000001"},
+	}
+	if b1, b2 := mustJSON(m), mustJSON(want); b1 != b2 {
+		t.Errorf("dm\n got %s\nwant %s", b1, b2)
+	}
+}

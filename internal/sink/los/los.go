@@ -146,6 +146,19 @@ func (s *Sink) line(n events.Notice, seq int64) ([]byte, error) {
 		if at, ok := events.TSTime(n.EventTS); ok {
 			st.OccurredAt = at.Truncate(time.Second).Format(time.RFC3339)
 		}
+	case events.Mention, events.DM:
+		st.Fields = map[string]string{"author": n.User, "channel": n.Channel, "external_id": n.TS}
+		if n.ThreadTS != "" {
+			st.Fields["thread_ts"] = n.ThreadTS
+		}
+		if n.ActionToken != "" {
+			st.Fields["action_token"] = n.ActionToken
+		}
+		if at, ok := events.TSTime(n.TS); ok {
+			st.OccurredAt = at.Truncate(time.Second).Format(time.RFC3339)
+		}
+		text, original := Clip(n.Text)
+		st.Text, st.Original = &text, original
 	default:
 		return nil, fmt.Errorf("a notice of kind %q", n.Kind)
 	}

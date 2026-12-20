@@ -1,6 +1,6 @@
 // Package events sorts Slack's events into what the watch reports (design
-// §4.2, §4.3): replies under watched posts and reactions on them. Mentions
-// and DMs come in Phase 3.
+// §4.2, §4.3): replies under watched posts, reactions on them, mentions of
+// the bot and DMs to it.
 package events
 
 import (
@@ -20,13 +20,16 @@ type Kind string
 const (
 	Reply    Kind = "reply"
 	Reaction Kind = "reaction"
+	Mention  Kind = "mention"
+	DM       Kind = "dm"
 )
 
 // Notice is one thing to report.
 type Notice struct {
 	Kind    Kind
 	Channel string
-	// Reply: the reply's ts and its parent's. Reaction: ItemTS is the post.
+	// Reply: the reply's ts and its parent's. Mention, DM: the post's ts and,
+	// in a thread, the thread's. Reaction: ItemTS is the post.
 	TS       string
 	ThreadTS string
 	ItemTS   string
@@ -35,6 +38,8 @@ type Notice struct {
 	Reaction string // Slack's name
 	// EventTS: a live reaction's event_ts; empty when catchup found it.
 	EventTS string
+	// ActionToken: a live mention's or DM's, when it carried a valid one.
+	ActionToken string
 }
 
 // Key is the dedup key: the same thing found live and by catchup has the
@@ -57,7 +62,12 @@ var (
 	userID    = regexp.MustCompile(`^[UW][A-Z0-9]{2,20}$`)
 	botID     = regexp.MustCompile(`^B[A-Z0-9]{2,20}$`)
 	tsShape   = regexp.MustCompile(`^\d{10}\.\d{6}$`)
+	// actionToken: design §3.4; measured as 60 letters, digits and dots (M3).
+	actionToken = regexp.MustCompile(`^[A-Za-z0-9.]{1,256}$`)
 )
+
+// ValidActionToken checks an action_token's shape.
+func ValidActionToken(s string) bool { return actionToken.MatchString(s) }
 
 // ValidChannel and ValidTS check Slack's shapes.
 func ValidChannel(s string) bool { return channelID.MatchString(s) }
@@ -107,14 +117,79 @@ func keptSubtype(s string) bool {
 
 // Message is the part of a message the watch reads, live or from the Web API.
 type Message struct {
-	Type     string `json:"type"`
-	Subtype  string `json:"subtype"`
-	Channel  string `json:"channel"`
-	User     string `json:"user"`
-	BotID    string `json:"bot_id"`
-	Text     string `json:"text"`
-	TS       string `json:"ts"`
-	ThreadTS string `json:"thread_ts"`
+	Type        string `json:"type"`
+	Subtype     string `json:"subtype"`
+	Channel     string `json:"channel"`
+	ChannelType string `json:"channel_type"`
+	User        string `json:"user"`
+	BotID       string `json:"bot_id"`
+	Text        string `json:"text"`
+	TS          string `json:"ts"`
+	ThreadTS    string `json:"thread_ts"`
+	ActionToken string `json:"action_token"`
+	// LatestReply: a thread's parent, read through the Web API.
+	LatestReply string `json:"latest_reply"`
+}
+
+// Mentions reports whether a text mentions the bot.
+func (b Bot) Mentions(text string) bool {
+	if b.User == "" {
+		return false
+	}
+	return strings.Contains(text, "<@"+b.User+">") || strings.Contains(text, "<@"+b.User+"|")
+}
+
+// Sorted is what a person's message comes to (design §4.2).
+type Sorted struct {
+	// Notice is what it is now, when Ok.
+	Notice Notice
+	Ok     bool
+	// InThread: it is in a thread, so it is a reply if its thread's post is
+	// watched. AsReply is that reply; Notice is then what it is otherwise.
+	InThread bool
+	AsReply  Notice
+}
+
+// Sort sorts a person's message: a reply under a watched post, else a DM
+// (im says the channel is a DM), else a mention (mention says an app_mention
+// carried it; else the text decides), else nothing. channel is used when the
+// message does not name one (the Web API's). The bot's own messages and
+// subtypes other than file_share and thread_broadcast come to nothing.
+func (b Bot) Sort(m Message, channel string, im, mention bool, watched func(Post) bool) Sorted {
+	if m.Channel == "" {
+		m.Channel = channel
+	}
+	if b.Own(m.User, m.BotID) || !keptSubtype(m.Subtype) {
+		return Sorted{}
+	}
+	if !ValidChannel(m.Channel) || !ValidTS(m.TS) || !ValidUser(m.User) {
+		return Sorted{}
+	}
+	var r Sorted
+	thread := ""
+	if ValidTS(m.ThreadTS) && m.ThreadTS != m.TS {
+		thread = m.ThreadTS
+		r.InThread = true
+		r.AsReply = Notice{Kind: Reply, Channel: m.Channel, TS: m.TS, ThreadTS: thread, User: m.User, Text: m.Text}
+		if watched(Post{m.Channel, thread}) {
+			r.Notice, r.Ok = r.AsReply, true
+			return r
+		}
+	}
+	n := Notice{Channel: m.Channel, TS: m.TS, ThreadTS: thread, User: m.User, Text: m.Text}
+	if ValidActionToken(m.ActionToken) {
+		n.ActionToken = m.ActionToken
+	}
+	switch {
+	case im:
+		n.Kind = DM
+	case mention || b.Mentions(m.Text):
+		n.Kind = Mention
+	default:
+		return r
+	}
+	r.Notice, r.Ok = n, true
+	return r
 }
 
 // ReplyOf sorts a message: a reply under a watched post, or nothing. channel
@@ -168,6 +243,12 @@ func NewSorter(bot Bot, watched func(Post) bool) *Sorter {
 
 // Result is what one event comes to.
 type Result struct {
+	// Own is the bot's own post, for the jsonl form's watched posts.
+	Own *Post
+	// Alt: for a Candidate in a thread, what it is when its thread's post
+	// turns out not to be watched (a mention or a DM), when OkAlt.
+	Alt     Notice
+	OkAlt   bool
 	EventID string
 	// At is when it happened, for the range catchup must read if it is not
 	// kept: event_time, else now.
@@ -178,7 +259,8 @@ type Result struct {
 	// Duplicate: the event ID was seen before.
 	Duplicate bool
 	// Candidate: a reply or reaction it may be once the watched list is
-	// known (design §4.1 step 7); set when not Ok.
+	// known (design §4.1 step 7); Notice is then that reply or reaction, and
+	// Ok is false.
 	Candidate bool
 	// Dropped names why a malformed event was dropped, for the log.
 	Dropped string
@@ -207,15 +289,23 @@ func (s *Sorter) Sort(raw json.RawMessage, now time.Time) Result {
 		return r
 	}
 	switch head.Type {
-	case "message":
+	case "message", "app_mention":
 		var m Message
 		if json.Unmarshal(p.Event, &m) != nil {
 			r.Dropped = "a message event of the wrong shape"
 			return r
 		}
-		r.Notice, r.Ok = s.Bot.ReplyOf(m, "", s.Watched)
-		if !r.Ok {
-			r.Notice, r.Candidate = s.Bot.ReplyOf(m, "", func(Post) bool { return true })
+		if head.Type == "message" && s.Bot.Own(m.User, m.BotID) && ValidChannel(m.Channel) && ValidTS(m.TS) {
+			r.Own = &Post{m.Channel, m.TS}
+			return r
+		}
+		im := head.Type == "message" && m.ChannelType == "im"
+		sorted := s.Bot.Sort(m, "", im, head.Type == "app_mention", s.Watched)
+		r.Notice, r.Ok = sorted.Notice, sorted.Ok
+		if sorted.InThread && !(sorted.Ok && sorted.Notice.Kind == Reply) {
+			// Its thread's post may be watched once los says so.
+			r.Alt, r.OkAlt = sorted.Notice, sorted.Ok
+			r.Notice, r.Ok, r.Candidate = sorted.AsReply, false, true
 		}
 	case "reaction_added":
 		var e reactionEvent
@@ -250,7 +340,7 @@ func (s *Sorter) reaction(e reactionEvent, watched func(Post) bool) (Notice, boo
 // having logged why; the notice counts as handled.
 var ErrDropped = errors.New("the notice cannot be sent and was dropped")
 
-// Post is the watched post a notice belongs to.
+// Post is the watched post a reply or reaction belongs to.
 func (n Notice) Post() Post {
 	if n.Kind == Reaction {
 		return Post{n.Channel, n.ItemTS}

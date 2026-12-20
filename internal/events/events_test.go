@@ -117,3 +117,57 @@ func TestTS(t *testing.T) {
 		}
 	}
 }
+
+// Mentions and DMs (design §4.2; shapes from measurements M2a and M3).
+func TestSortMentionsAndDMs(t *testing.T) {
+	const tok = "1234567890.1234567890.abcdefABCDEF0123456789abcdefABCDEF012345"
+	const dmID = "D0TESTDM"
+	mention := `{"type":"message","channel":"` + chanID + `","channel_type":"group","user":"` + human + `","text":"<@` + botU + `> hi","ts":"1797744440.000001","action_token":"` + tok + `"}`
+	appMention := `{"type":"app_mention","channel":"` + chanID + `","user":"` + human + `","text":"<@` + botU + `> hi","ts":"1797744440.000001","action_token":"` + tok + `"}`
+	dm := `{"type":"message","channel":"` + dmID + `","channel_type":"im","user":"` + human + `","text":"hello","ts":"1797744441.000001","action_token":"` + tok + `"}`
+	for name, c := range map[string]struct {
+		event     string
+		ok        bool
+		kind      Kind
+		candidate bool
+		alt       Kind
+	}{
+		"mention in a channel":             {mention, true, Mention, false, ""},
+		"the same mention as app_mention":  {appMention, true, Mention, false, ""},
+		"old mention form":                 {`{"type":"message","channel":"` + chanID + `","user":"` + human + `","text":"<@` + botU + `|bot> hi","ts":"1797744440.000002"}`, true, Mention, false, ""},
+		"another user mentioned":           {`{"type":"message","channel":"` + chanID + `","user":"` + human + `","text":"<@U0OTHER> hi","ts":"1797744440.000003"}`, false, "", false, ""},
+		"dm":                               {dm, true, DM, false, ""},
+		"the bot's own dm":                 {`{"type":"message","channel":"` + dmID + `","channel_type":"im","user":"` + botU + `","bot_id":"` + botB + `","text":"x","ts":"1797744441.000002"}`, false, "", false, ""},
+		"dm edit":                          {`{"type":"message","subtype":"message_changed","channel":"` + dmID + `","channel_type":"im","ts":"1797744441.000003"}`, false, "", false, ""},
+		"watched reply mentioning the bot": {`{"type":"app_mention","channel":"` + chanID + `","user":"` + human + `","text":"<@` + botU + `> hi","ts":"1797744442.000001","thread_ts":"` + parent + `"}`, true, Reply, false, ""},
+		"thread mention elsewhere":         {`{"type":"message","channel":"` + chanID + `","user":"` + human + `","text":"<@` + botU + `> hi","ts":"1797744443.000001","thread_ts":"1797700000.000001"}`, false, Reply, true, Mention},
+		"thread dm":                        {`{"type":"message","channel":"` + dmID + `","channel_type":"im","user":"` + human + `","text":"x","ts":"1797744443.000002","thread_ts":"1797700000.000001"}`, false, Reply, true, DM},
+		"app_mention from the bot":         {`{"type":"app_mention","channel":"` + chanID + `","user":"` + botU + `","text":"<@` + botU + `>","ts":"1797744444.000001"}`, false, "", false, ""},
+	} {
+		s := NewSorter(bot, watchedParent)
+		r := s.Sort(payload("Ev1", c.event), time.Now())
+		if r.Ok != c.ok || r.Candidate != c.candidate || (c.kind != "" && r.Notice.Kind != c.kind) || (c.alt != "" && (!r.OkAlt || r.Alt.Kind != c.alt)) || (c.alt == "" && r.OkAlt) {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+	s := NewSorter(bot, watchedParent)
+	r := s.Sort(payload("Ev1", mention), time.Now())
+	want := Notice{Kind: Mention, Channel: chanID, TS: "1797744440.000001", User: human, Text: "<@" + botU + "> hi", ActionToken: tok}
+	if r.Notice != want || r.Notice.Key() != "msg:"+chanID+":1797744440.000001" {
+		t.Errorf("mention %+v", r.Notice)
+	}
+	// The same post's two events share a key, so the watch sends one.
+	if r2 := s.Sort(payload("Ev2", appMention), time.Now()); r2.Notice.Key() != r.Notice.Key() {
+		t.Errorf("keys differ: %s %s", r2.Notice.Key(), r.Notice.Key())
+	}
+	// A token of the wrong shape is left out, not the mention.
+	r = s.Sort(payload("Ev3", `{"type":"app_mention","channel":"`+chanID+`","user":"`+human+`","text":"x","ts":"1797744445.000001","action_token":"bad token!"}`), time.Now())
+	if !r.Ok || r.Notice.ActionToken != "" {
+		t.Errorf("bad token: %+v", r)
+	}
+	// The bot's own posts are named for the jsonl form.
+	r = s.Sort(payload("Ev4", `{"type":"message","channel":"`+chanID+`","user":"`+botU+`","bot_id":"`+botB+`","text":"x","ts":"1797744446.000001"}`), time.Now())
+	if r.Ok || r.Own == nil || *r.Own != (Post{chanID, "1797744446.000001"}) {
+		t.Errorf("own: %+v", r)
+	}
+}
