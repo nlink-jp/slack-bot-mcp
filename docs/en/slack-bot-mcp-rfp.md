@@ -2,7 +2,7 @@
 
 > Generated: 2026-12-20
 > Status: Approved (2026-12-20, revised) (first approved 2026-12-20; revised after the design-phase measurements and approved again the same day; the Phase 2b revision taking sleep out of the gap examples approved the same day)
-> Revision (v0.2.0, awaiting approval): `search_joined` also searches thread replies, can narrow by who posted, and has higher bounds cut by time. `find_user` is added to find people by name, and `get_user` reads names from `profile` (2026-12-20, at the user's request; measurement M8).
+> Revision (v0.2.0, awaiting approval): `search_joined` also searches thread replies, can narrow by who posted, and has higher bounds cut by time. `list_members` is added to return a channel's members, and `get_user` reads names from `profile` (2026-12-20, at the user's request; measurements M8 and M9).
 
 slack-bot-mcp is a product with which an agent uses Slack under its own bot identity. It has an MCP server and a connector that watches for replies and reactions.
 
@@ -48,11 +48,11 @@ At start-up the server reads from Slack the permissions its token holds (the `X-
 | `add_reaction` | Adds a reaction to a post | `reactions:write` |
 | `read_channel` | Reads recent posts in a channel | `channels:history`, `groups:history`, `im:history` |
 | `read_thread` | Reads the replies in a thread | as above |
-| `search_joined` | Reads the history and the thread replies of the channels the bot is in (private channels and DMs included) and filters them by words or by who posted, with bounds on the period, the calls, the count read and the time | as above |
+| `search_joined` | Reads the history and the thread replies of the channels the bot is in (private channels and DMs included) and filters them by words or by who posted, with bounds on the period, the calls, the count read and the time | any of the above, and any of `channels:read`, `groups:read`, `im:read` |
 | `search_slack` | Takes an `action_token` and searches public channels with Slack's search (`assistant.search.context`). It does not accept the kinds of channel to search (`channel_types`): given private channels, Slack silently returns public-channel results (measurement M3) | `search:read.public` |
-| `list_channels` | Lists the channels the bot is in | `channels:read`, `groups:read` |
+| `list_channels` | Lists the channels the bot is in | `channels:read`, `groups:read`, `im:read` |
 | `get_user` | Looks up a name and the like from a user ID | `users:read` |
-| `find_user` | Finds a user ID from a name (part of the user name, full name or display name), so that when asked "reply to Tanaka's post" the agent can learn that person's ID | `users:read` |
+| `list_members` | Returns a channel's or DM's members with their names (or IDs only), so that when asked "reply to Tanaka's post" the agent can learn that person's ID | any of `channels:read`, `groups:read`, `im:read`, and `users:read` |
 | `upload_file` | Attaches a file inside the work directory to a post. The work directory comes as an argument of the call (org ADR-021); the check is `nlink-jp/pathguard` (ADR-022) | `files:write` |
 | `get_usage` | Returns the usage guide (the rule for the organization's MCP servers) | none |
 
@@ -163,6 +163,10 @@ Notices of mentions and DMs (including reading again what a gap missed), `search
 
 E2E against real Slack (`make e2e`: in a dedicated channel, failing rather than skipping when settings are missing), README (English and Japanese), release, and the Homebrew tap, following the organization's release procedure.
 
+### Phase 5: wider search and telling people apart (v0.2.0)
+
+`search_joined`'s thread replies and narrowing by who posted, `list_members`, and how `get_user` reads names. Done when: the tests and `make e2e` pass and the release procedure is done.
+
 ## 5. Required API Scopes / Permissions
 
 There is one app, and its definition file (manifest) is bundled. Each app has a bot token (`xoxb`) and a connection token (`xapp`).
@@ -231,3 +235,5 @@ Reason: It fits the definition of a Slack automation tool that runs under a bot 
 - **The search argument:** the measurement showed that naming private channels raises no error and silently returns public-channel results, so `search_slack` does not accept the kinds of channel to search.
 - **Revision (2026-12-20, Phase 2b):** "the Mac sleeping" was taken out of the gap examples in success criterion 3. The Mac it runs on is not put to sleep (the premise the user gave in los's RFP phase), yet I had listed it. No check puts the real Mac to sleep.
 - **Revision (2026-12-20, v0.2.0):** after the release the user raised two points. (1) "Change the design so thread replies can be searched too": `search_joined` read only channel history and did not search thread replies. Searching replies takes more Slack calls per call, and the user chose to raise the bound (a call may take minutes). nagent waits only 60 seconds for a tool's answer by default, so the bound is set by time as well as by calls (default 50 seconds, up to 600 by argument). (2) "When told 'reply to Tanaka's post', the agent needs to know that person's ID": `get_user` only looked a name up from an ID. `find_user`, which finds an ID from a name, and narrowing `search_joined` by who posted are added (the user chose both).
+- **The revision reconsidered (2026-12-20, v0.2.0):** the user pointed out: "Wouldn't a way to get the IDs of a channel's members, and a way to get a profile and display name by ID, be enough?" and "Slack's official MCP mostly works well." The official Slack MCP has a member list (with names, 30 a page, deleted people and bots left out by default) and a tool that looks one person up by ID. Compared with `find_user`, which reads the whole workspace's directory, keeping to the people in channels the bot was invited to passes less personal information to the agent and has none of the hits and misses of matching names. `find_user` is withdrawn, and `list_members` is added after the official tool.
+- **The official Slack MCP (2026-12-20):** the user asked whether this product needs building at all, since Slack documents ways to connect external agents as bots. Slack's documentation (Add to Slack, technical considerations) says the official Slack MCP server works only with user tokens (`xoxp-`); an app with only a bot token cannot use it until a person authorizes it. Add to Slack creates and installs a Slack app for each agent; when that app uses the official MCP it writes in the name of the person who authorized it and reads everything that person can read. The official MCP also has nothing that watches for replies, reactions, mentions and DMs and delivers them. Writing in the bot's name, keeping reading to the channels the bot was invited to, and watching for los exist only in this product, so the reason to build it stands. The user's own use of Slack from Claude Code, as themselves, is the official MCP's.

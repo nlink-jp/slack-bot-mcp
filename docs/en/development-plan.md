@@ -60,12 +60,12 @@ First, measure whether `assistant.search.context`'s `limit` and `cursor` work (m
 - `make e2e` passes.
 - Every step of the organization's release procedure (`make vuln`, signing and notarization, `make verify-release`, the tap, the umbrella update, `check-org.sh`) is done.
 
-## Phase 5: wider search and finding people (v0.2.0)
+## Phase 5: wider search and telling people apart (v0.2.0)
 
-Detailed design §3.4's `search_joined` (thread replies, the `user` filter, higher bounds cut by time), `find_user`, and how `get_user` reads names. Measurement M8 (`users.list`) is done (record `work/2026-12-20-users-list.md`). `make e2e` gains searching a thread reply, the `user` filter and `find_user`. README (English and Japanese), AGENTS.md, CHANGELOG. The independent verification before release (whether the implementation follows the detailed design: once, and once more on the fixed diff). Release by the organization's procedure.
+Detailed design §2.2's window and deadline rules, §3.4's `search_joined` (thread replies, the `user` filter, higher bounds cut by time), `list_members`, and how `get_user` reads names. The tool descriptions and the `get_usage` text (correcting "thread replies are not searched" and "40 calls"). Measurements M8 (`users.list`, record `work/2026-12-20-users-list.md`) and M9 (`conversations.members`, record `work/2026-12-20-conversations-members.md`) are done. `make e2e` gains searching a thread reply, the `user` filter and `list_members`. README (English and Japanese), AGENTS.md, CHANGELOG. The independent verification before release (whether the implementation follows the detailed design: once, and once more on the fixed diff). Release by the organization's procedure.
 
 **Done when:**
-- The tests of detailed design §8.1's tools (search_joined, find_user) pass.
+- The tests of detailed design §8.1's tools (search_joined, list_members, get_user) pass.
 - `make e2e` passes.
 - Every step of the organization's release procedure is done.
 

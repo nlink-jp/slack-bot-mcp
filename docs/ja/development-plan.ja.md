@@ -60,12 +60,12 @@
 - `make e2e` が通る。
 - 組織のリリースの手順のすべての段（`make vuln`、署名と公証、`make verify-release`、tap、umbrella の更新、`check-org.sh`）が済む。
 
-## 段 5：検索の広げと人を探す（v0.2.0）
+## 段 5：検索の広げと人を見分ける（v0.2.0）
 
-詳細設計 §3.4 の `search_joined`（スレッドの返事・`user` の絞り込み・上限の引き上げと時間の区切り）、`find_user`、`get_user` の名前の読み方。実測 M8（`users.list`）は済み（記録 `work/2026-12-20-users-list.ja.md`）。`make e2e` に、スレッドの返事の検索・`user` の絞り込み・`find_user` を足す。README（日英）・AGENTS.md・CHANGELOG。リリースの前の独立の検証（実装が詳細設計どおりか、1 回と、直した差分に 1 回）。リリースは組織の手順のとおり。
+詳細設計 §2.2 の窓と期限の決まり、§3.4 の `search_joined`（スレッドの返事・`user` の絞り込み・上限の引き上げと時間の区切り）、`list_members`、`get_user` の名前の読み方。道具の説明と `get_usage` の文（「スレッドの返事は探さない」「40 回」を直す）。実測 M8（`users.list`、記録 `work/2026-12-20-users-list.ja.md`）と M9（`conversations.members`、記録 `work/2026-12-20-conversations-members.ja.md`）は済み。`make e2e` に、スレッドの返事の検索・`user` の絞り込み・`list_members` を足す。README（日英）・AGENTS.md・CHANGELOG。リリースの前の独立の検証（実装が詳細設計どおりか、1 回と、直した差分に 1 回）。リリースは組織の手順のとおり。
 
 **終わりの条件：**
-- 詳細設計 §8.1 の tools（search_joined・find_user）の試験が通る。
+- 詳細設計 §8.1 の tools（search_joined・list_members・get_user）の試験が通る。
 - `make e2e` が通る。
 - 組織のリリースの手順のすべての段が済む。
 
