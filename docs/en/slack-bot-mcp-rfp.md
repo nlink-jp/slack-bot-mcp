@@ -1,7 +1,7 @@
 # RFP: slack-bot-mcp
 
 > Generated: 2026-12-20
-> Status: Revised — awaiting re-approval (first approved 2026-12-20; revised after the design-phase measurements)
+> Status: Approved (2026-12-20, revised) (first approved 2026-12-20; revised after the design-phase measurements and approved again the same day)
 
 slack-bot-mcp is a product with which an agent uses Slack under its own bot identity. It has an MCP server and a connector that watches for replies and reactions.
 

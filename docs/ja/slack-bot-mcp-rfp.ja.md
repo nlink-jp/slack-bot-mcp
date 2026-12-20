@@ -1,7 +1,7 @@
 # RFP: slack-bot-mcp
 
 > Generated: 2026-12-20
-> Status: Revised — awaiting re-approval（初版の承認 2026-12-20。設計の段の実測を受けて改訂）
+> Status: Approved (2026-12-20, revised)（初版の承認 2026-12-20。設計の段の実測を受けて改訂し、同日に再承認）
 
 slack-bot-mcp は、エージェントが自分のボットの身元で Slack を使うための製品である。MCP サーバと、返事と反応を見張るコネクタを持つ。
 
