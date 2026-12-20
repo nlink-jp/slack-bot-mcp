@@ -162,6 +162,14 @@ func (h *handlers) tools() []entry {
 					`"limit":{"type":"integer","minimum":1,"maximum":100,"description":"The most messages to return. Default 20."}`)}, h.searchJoined)
 		})
 	}
+	if h.has("search:read.public") {
+		add("search_slack", func(s *mcptool.Server) error {
+			return mcptool.Add(s, mcptool.Tool{Name: "search_slack", Annotations: json.RawMessage(readOnly),
+				Description: "Search the workspace with Slack's own search, for the person who mentioned or DMed the bot: pass the action_token that came with that mention or DM. It works for about 20 to 30 minutes after it, and finds what that person may see in public channels.",
+				InputSchema: schema(`"action_token","query"`, `"action_token":{"type":"string","description":"The action_token of the mention or DM, as the watch gave it."},`+
+					`"query":{"type":"string","description":"What to search for, 1 to 500 characters, in Slack's search syntax."}`)}, h.searchSlack)
+		})
+	}
 	if h.has(readScopes...) {
 		add("list_channels", func(s *mcptool.Server) error {
 			return mcptool.Add(s, mcptool.Tool{Name: "list_channels", Annotations: json.RawMessage(readOnly),

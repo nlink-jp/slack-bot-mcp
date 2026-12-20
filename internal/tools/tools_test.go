@@ -160,7 +160,8 @@ func TestToolsByPermission(t *testing.T) {
 		scopes []string
 		want   []string
 	}{
-		{all, []string{"post_message", "update_message", "delete_message", "add_reaction", "read_channel", "read_thread", "search_joined", "list_channels", "get_user", "upload_file", "get_usage"}},
+		{all, []string{"post_message", "update_message", "delete_message", "add_reaction", "read_channel", "read_thread", "search_joined", "search_slack", "list_channels", "get_user", "upload_file", "get_usage"}},
+		{[]string{"search:read.public"}, []string{"search_slack", "get_usage"}},
 		{nil, []string{"get_usage"}},
 		{[]string{"chat:write"}, []string{"post_message", "update_message", "delete_message", "get_usage"}},
 		{[]string{"im:history"}, []string{"read_channel", "read_thread", "get_usage"}},

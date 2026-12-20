@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -239,4 +240,97 @@ func (h *handlers) joinedChannels(call func(slackapi.Method, slackapi.Args) (*sl
 		}
 		cursor = raw.Meta.NextCursor
 	}
+}
+
+// search_slack's bounds (design §3.4).
+const MaxQuerySlack = 500
+
+var actionToken = regexp.MustCompile(`^[A-Za-z0-9.]{1,256}$`)
+
+type slackSearchArgs struct {
+	ActionToken string `json:"action_token"`
+	Query       string `json:"query"`
+}
+
+type slackHit struct {
+	Channel       string `json:"channel"`
+	TS            string `json:"ts"`
+	User          string `json:"user,omitempty"`
+	Text          string `json:"text"`
+	TextTruncated bool   `json:"text_truncated,omitempty"`
+	TextLength    int    `json:"text_length,omitempty"`
+	Permalink     string `json:"permalink,omitempty"`
+}
+
+type slackSearchResult struct {
+	Messages        []slackHit `json:"messages"`
+	Omitted         int        `json:"omitted,omitempty"`
+	Note            string     `json:"note,omitempty"`
+	TruncatedFields []string   `json:"truncated_fields,omitempty"`
+}
+
+const tokenGone = "the action_token is no longer valid: it stops working about 20 to 30 minutes after the mention or DM that carried it. A newer mention or DM is needed"
+
+// searchSlack searches the workspace with Slack's own search, on behalf of
+// the person whose mention or DM carried the action_token (design §3.4).
+func (h *handlers) searchSlack(ctx context.Context, a slackSearchArgs) (any, error) {
+	if !actionToken.MatchString(a.ActionToken) {
+		return nil, invalid("action_token", "action_token is the action_token of a mention or a DM: 1 to 256 letters, digits and dots")
+	}
+	if n := utf8.RuneCountInString(a.Query); n < 1 || n > MaxQuerySlack {
+		return nil, invalid("query", "query is 1 to %d characters", MaxQuerySlack)
+	}
+	resp, err := h.slack.Read.Call(ctx, slackapi.AssistantSearchContext, slackapi.Args{"action_token": a.ActionToken, "query": a.Query})
+	var se *slackapi.Error
+	if errors.As(err, &se) && se.Kind == slackapi.KindInvalidActionToken {
+		return nil, mcptool.NewError(toolerr.CodeActionTokenGone, tokenGone)
+	}
+	if err != nil {
+		return nil, toolerr.FromSlack(err)
+	}
+	var raw struct {
+		Results struct {
+			Messages []struct {
+				ChannelID    string `json:"channel_id"`
+				MessageTS    string `json:"message_ts"`
+				AuthorUserID string `json:"author_user_id"`
+				Content      string `json:"content"`
+				Permalink    string `json:"permalink"`
+			} `json:"messages"`
+		} `json:"results"`
+	}
+	if err := resp.Decode(&raw); err != nil {
+		return nil, toolerr.FromSlack(err)
+	}
+	t := truncations{}
+	out := slackSearchResult{Messages: []slackHit{}}
+	truncated := false
+	for _, m := range raw.Results.Messages {
+		if !channelID.MatchString(m.ChannelID) || !tsShape.MatchString(m.MessageTS) {
+			continue
+		}
+		hit := slackHit{Channel: m.ChannelID, TS: m.MessageTS, Text: m.Content, Permalink: m.Permalink}
+		if userID.MatchString(m.AuthorUserID) {
+			hit.User = m.AuthorUserID
+		}
+		if n := utf8.RuneCountInString(hit.Text); n > MaxText {
+			hit.Text, hit.TextTruncated, hit.TextLength = cutRunes(hit.Text, MaxText), true, n
+			truncated = true
+		}
+		t.clip(&hit.Permalink, "messages.permalink")
+		out.Messages = append(out.Messages, hit)
+	}
+	if truncated {
+		out.Note = truncatedNote
+	}
+	out.TruncatedFields = t.list()
+	if tooLarge(out) {
+		out.Note = "the result was too large, so the last messages were left out"
+		dropped, err := fitList(&out, &out.Messages)
+		if err != nil {
+			return nil, mcptool.NewError(toolerr.CodeResponseTooLarge, "even one message does not fit in a result; read it with read_thread's message_ts")
+		}
+		out.Omitted = dropped
+	}
+	return out, nil
 }
