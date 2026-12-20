@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -85,5 +86,19 @@ func TestRoomAndRun(t *testing.T) {
 	cancel()
 	if err := s.Run(ctx, nil); err != nil {
 		t.Error(err)
+	}
+}
+
+// A fault is logged when it begins and when it ends, not on every report.
+func TestFaultLogsChangesOnly(t *testing.T) {
+	var logs []string
+	s := New(Options{Out: io.Discard, Log: func(l string) { logs = append(logs, l) }})
+	s.Fault("catchup", "auth", false) // never on: nothing
+	s.Fault("catchup", "auth", true)
+	s.Fault("catchup", "auth", true)
+	s.Fault("catchup", "auth", false)
+	s.Fault("catchup", "auth", false)
+	if want := []string{"catchup: auth", "catchup: auth is over"}; strings.Join(logs, "|") != strings.Join(want, "|") {
+		t.Errorf("logged %q", logs)
 	}
 }

@@ -27,9 +27,10 @@ type Options struct {
 
 // Sink writes the lines.
 type Sink struct {
-	o    Options
-	mu   sync.Mutex
-	room chan struct{}
+	o      Options
+	mu     sync.Mutex
+	room   chan struct{}
+	faults map[string]bool // source and reason of the faults on
 }
 
 // New returns a sink.
@@ -39,7 +40,7 @@ func New(o Options) *Sink {
 	}
 	room := make(chan struct{})
 	close(room)
-	return &Sink{o: o, room: room}
+	return &Sink{o: o, room: room, faults: map[string]bool{}}
 }
 
 type line struct {
@@ -114,8 +115,21 @@ func (s *Sink) Offer(n events.Notice) error {
 // Room is always open: nothing waits to be answered.
 func (s *Sink) Room() <-chan struct{} { return s.room }
 
-// Fault logs a fault: the form has no health lines (design §6.2).
+// Fault logs a fault when it begins and when it ends: the form has no
+// health lines (design §6.2).
 func (s *Sink) Fault(source, reason string, on bool) {
+	key := source + "\x00" + reason
+	s.mu.Lock()
+	changed := s.faults[key] != on
+	if on {
+		s.faults[key] = true
+	} else {
+		delete(s.faults, key)
+	}
+	s.mu.Unlock()
+	if !changed {
+		return
+	}
 	if on {
 		s.o.Log(fmt.Sprintf("%s: %s", source, reason))
 	} else {
