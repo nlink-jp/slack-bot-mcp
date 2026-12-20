@@ -565,6 +565,9 @@ func (w *watcher) runJobs(ctx context.Context, reader *catchup.Reader) bool {
 	}
 	for i, p := range singles {
 		oldest, _ := events.TSTime(p.TS)
+		if floor := w.o.Now().Add(-catchup.MaxDepth); oldest.Before(floor) {
+			oldest = floor // never older than 7 days (design §4.5)
+		}
 		if err := reader.Post(ctx, p, oldest, ownNow); err != nil {
 			w.mu.Lock()
 			w.singles = append(w.singles, singles[i:]...)
@@ -587,13 +590,16 @@ func (w *watcher) runJobs(ctx context.Context, reader *catchup.Reader) bool {
 	}
 	if start != nil {
 		from := start.Add(-Margin)
-		if floor := w.o.Now().Add(-catchup.MaxDepth); from.Before(floor) {
-			if !from.Equal(w.gapFrom) {
-				w.gapFrom = from
-				w.o.Log(fmt.Sprintf("watch: what came from %s to %s is older than 7 days and was not read back",
-					from.UTC().Format(time.RFC3339), floor.UTC().Format(time.RFC3339)))
-				w.o.Sink.Gap(from, floor)
-			}
+		floor := w.o.Now().Add(-catchup.MaxDepth)
+		// A gap is told only when uncovered_since itself is older than 7
+		// days; the margin before it is only read when it can be.
+		if start.Before(floor) && !start.Equal(w.gapFrom) {
+			w.gapFrom = *start
+			w.o.Log(fmt.Sprintf("watch: what came from %s to %s is older than 7 days and was not read back",
+				start.UTC().Format(time.RFC3339), floor.UTC().Format(time.RFC3339)))
+			w.o.Sink.Gap(*start, floor)
+		}
+		if from.Before(floor) {
 			from = floor
 		}
 		if err := w.readBack(ctx, reader, posts, from); err != nil {

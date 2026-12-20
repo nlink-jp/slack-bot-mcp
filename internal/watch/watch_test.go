@@ -782,3 +782,30 @@ func TestOwnPosts(t *testing.T) {
 		return n == 1
 	})
 }
+
+// A stop just under 7 days is read back whole, with no gap, though the
+// margin before it reaches past 7 days (design §4.5).
+func TestNoGapJustUnderSevenDays(t *testing.T) {
+	clk := &clock{t: base}
+	sl := newSlack(t)
+	sl.convs = []map[string]any{{"id": ch}}
+	path := filepath.Join(t.TempDir(), "s")
+	jsonl := func(o *Options) { o.OwnPosts = true; o.Types = "private_channel" }
+	r := start(t, sl, path, clk, jsonl)
+	p := sl.peer()
+	p.acked(t, p.send(base, fmt.Sprintf(`{"type":"message","channel":%q,"user":%q,"bot_id":%q,"text":"mine","ts":%q}`, ch, botU, botB, tsAt(base))))
+	time.Sleep(100 * time.Millisecond)
+	r.end()
+	clk.Add(7*24*time.Hour - time.Minute)
+	r = start(t, sl, path, clk, jsonl)
+	sl.peer()
+	time.Sleep(300 * time.Millisecond)
+	r.end()
+	r.sink.mu.Lock()
+	defer r.sink.mu.Unlock()
+	for _, f := range r.sink.faults {
+		if strings.HasPrefix(f, "gap ") {
+			t.Errorf("a stop under 7 days reported %s", f)
+		}
+	}
+}
