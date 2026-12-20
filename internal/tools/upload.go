@@ -161,6 +161,13 @@ func (h *handlers) uploadFile(ctx context.Context, a uploadArgs) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// As post_message: a thread_ts naming no message is refused before
+	// anything is sent (design §3.4).
+	if a.ThreadTS != nil {
+		if _, err := h.threadExists(ctx, a.Channel, *a.ThreadTS); err != nil {
+			return nil, err
+		}
+	}
 	resp, err := h.slack.Write.Call(ctx, writer.FilesGetUploadURLExternal, slackapi.Args{"filename": name, "length": len(body)})
 	if err != nil {
 		return nil, toolerr.FromSlack(err)

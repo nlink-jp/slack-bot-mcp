@@ -56,6 +56,12 @@ func newUpload(t *testing.T) *uploadSetup {
 	u := &uploadSetup{host: newFileHost(t), work: t.TempDir(), protected: t.TempDir()}
 	u.uploadURL = u.host.srv.URL + "/upload"
 	u.f = &fakeSlack{answers: map[string]func(map[string]any) string{
+		"conversations.replies": func(a map[string]any) string {
+			if a["ts"] == "1000000000.000001" {
+				return `{"ok":false,"error":"thread_not_found"}`
+			}
+			return `{"ok":true,"messages":[]}`
+		},
 		"files.getUploadURLExternal": func(map[string]any) string {
 			return fmt.Sprintf(`{"ok":true,"upload_url":%q,"file_id":"F0TEST01"}`, u.uploadURL)
 		},
@@ -103,6 +109,12 @@ func TestUploadFile(t *testing.T) {
 	a := u.f.last(t, "files.completeUploadExternal")
 	if a["channel_id"] != "C0TEST01" || a["thread_ts"] != "1712345678.000100" || a["initial_comment"] != "here" || !strings.Contains(a["files"].(string), `"title":"Report"`) {
 		t.Errorf("completed %v", a)
+	}
+	// A thread_ts naming no message is refused before anything is sent.
+	before := u.f.count("files.getUploadURLExternal")
+	e := toolError(t, tooltest.Call(t, c, "upload_file", fmt.Sprintf(`{"work_dir":%q,"path":"report.txt","channel":"C0TEST01","thread_ts":"1000000000.000001"}`, u.work)), toolerr.CodeInvalidArguments)
+	if e.Details["argument"] != "thread_ts" || u.f.count("files.getUploadURLExternal") != before {
+		t.Errorf("%+v, %d uploads begun", e, u.f.count("files.getUploadURLExternal")-before)
 	}
 }
 
