@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nlink-jp/slack-bot-mcp/internal/ratewin"
 )
 
 // DefaultBaseURL is Slack's Web API.
@@ -47,6 +49,10 @@ type Options struct {
 	HTTP    *http.Client // default a client that does not follow redirects
 	// Sleep waits d or until ctx ends (tests replace it).
 	Sleep func(ctx context.Context, d time.Duration) error
+	// Gate, when set, is waited on before every request, retries included
+	// (design §2.2). It returns ratewin.ErrDeadline when the wait would pass
+	// ctx's deadline.
+	Gate func(ctx context.Context, method string) error
 }
 
 type client struct {
@@ -54,6 +60,7 @@ type client struct {
 	token string
 	http  *http.Client
 	sleep func(context.Context, time.Duration) error
+	gate  func(context.Context, string) error
 }
 
 func newClient(token string, o Options) *client {
@@ -84,7 +91,7 @@ func newClient(token string, o Options) *client {
 			}
 		}
 	}
-	return &client{base: base, token: token, http: hc, sleep: sleep}
+	return &client{base: base, token: token, http: hc, sleep: sleep, gate: o.Gate}
 }
 
 // Client calls methods with one token.
@@ -123,6 +130,14 @@ func (c *client) call(ctx context.Context, m Method, args Args) (*Response, erro
 	}
 	var waited time.Duration
 	for attempt := 0; ; attempt++ {
+		if c.gate != nil {
+			if err := c.gate(ctx, m.Name); err != nil {
+				if errors.Is(err, ratewin.ErrDeadline) {
+					return nil, &Error{Kind: KindRateLimited, Deadline: true, msg: "the wait for the rate of calls to Slack would pass the call's deadline"}
+				}
+				return nil, &Error{Kind: KindUnreachable, msg: "the call was cancelled while waiting for the rate of calls to Slack"}
+			}
+		}
 		resp, retryAfter, err := c.once(ctx, m, body, contentType)
 		if err == nil {
 			return resp, nil
@@ -133,6 +148,10 @@ func (c *client) call(ctx context.Context, m Method, args Args) (*Response, erro
 		}
 		if attempt >= MaxRetries || waited+retryAfter > MaxWait {
 			return nil, err
+		}
+		if dl, ok := ctx.Deadline(); ok && time.Now().Add(retryAfter).After(dl) {
+			// Sleeping would only use up the time left (design §2.2).
+			return nil, &Error{Kind: KindRateLimited, Deadline: true, RetryAfter: se.RetryAfter, msg: "Slack is limiting requests, and its wait would pass the call's deadline"}
 		}
 		if err := c.sleep(ctx, retryAfter); err != nil {
 			return nil, &Error{Kind: KindUnreachable, msg: "the call was cancelled while waiting for Slack's rate limit"}

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nlink-jp/slack-bot-mcp/internal/ratewin"
 )
 
 const token = "xoxb-test-0000000000-abcdefghij"
@@ -246,6 +248,76 @@ func TestRateLimitWaitsAndCounts(t *testing.T) {
 			t.Fatalf("err %v after %v", err, time.Since(start))
 		}
 	})
+}
+
+// A 429 whose wait would pass the deadline is not waited for (design §2.2),
+// and the error says so; one that fits is waited for.
+func TestRateLimitPastTheDeadline(t *testing.T) {
+	f, srv := newFake(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		if n == 0 {
+			w.Header().Set("Retry-After", "20")
+			w.WriteHeader(429)
+			return
+		}
+		ok(w, `{"ok":true}`)
+	})
+	var s sleeps
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := New(token, Options{BaseURL: srv.URL, Sleep: s.sleep}).Call(ctx, history, nil)
+	var se *Error
+	if !errors.As(err, &se) || se.Kind != KindRateLimited || !se.Deadline || se.RetryAfter != 20 {
+		t.Fatalf("err %v (%+v)", err, se)
+	}
+	if len(s.got) != 0 || len(f.requests) != 1 {
+		t.Fatalf("slept %v, %d requests", s.got, len(f.requests))
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel2()
+	if _, err := New(token, Options{BaseURL: srv.URL, Sleep: s.sleep}).Call(ctx2, history, nil); err != nil || len(s.got) != 0 {
+		// the fake answers ok from the second request on
+		t.Fatalf("err %v slept %v", err, s.got)
+	}
+}
+
+// The gate is waited on before every request, retries included, and its
+// refusals become errors without a request.
+func TestGate(t *testing.T) {
+	f, srv := newFake(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		if n == 0 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(429)
+			return
+		}
+		ok(w, `{"ok":true}`)
+	})
+	var gated []string
+	gate := func(ctx context.Context, method string) error { gated = append(gated, method); return nil }
+	var s sleeps
+	if _, err := New(token, Options{BaseURL: srv.URL, Sleep: s.sleep, Gate: gate}).Call(context.Background(), history, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(gated, ",") != "conversations.history,conversations.history" || len(f.requests) != 2 {
+		t.Fatalf("gated %v, %d requests", gated, len(f.requests))
+	}
+	for _, c := range []struct {
+		gateErr  error
+		kind     string
+		deadline bool
+	}{
+		{ratewin.ErrDeadline, KindRateLimited, true},
+		{context.Canceled, KindUnreachable, false},
+	} {
+		n := len(f.requests)
+		_, err := New(token, Options{BaseURL: srv.URL, Gate: func(context.Context, string) error { return c.gateErr }}).Call(context.Background(), history, nil)
+		var se *Error
+		if !errors.As(err, &se) || se.Kind != c.kind || se.Deadline != c.deadline {
+			t.Errorf("gate %v: err %v", c.gateErr, err)
+		}
+		if len(f.requests) != n {
+			t.Errorf("gate %v: a request was made", c.gateErr)
+		}
+	}
 }
 
 func TestTransportErrorHidesTheQuery(t *testing.T) {

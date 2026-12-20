@@ -25,7 +25,11 @@ type Error struct {
 	Needed     string // the permission missing_scope names
 	RetryAfter int    // seconds, for rate_limited
 	Status     int    // the HTTP status, when it matters
-	msg        string
+	// Deadline marks a rate_limited whose wait was not made because it
+	// would pass the call's deadline (design §2.2), not because the
+	// retries were used up.
+	Deadline bool
+	msg      string
 }
 
 func (e *Error) Error() string { return e.Kind + ": " + e.msg }

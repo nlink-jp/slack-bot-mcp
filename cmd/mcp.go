@@ -10,6 +10,7 @@ import (
 	"github.com/nlink-jp/mcptool/serve"
 
 	"github.com/nlink-jp/slack-bot-mcp/internal/config"
+	"github.com/nlink-jp/slack-bot-mcp/internal/ratewin"
 	"github.com/nlink-jp/slack-bot-mcp/internal/slackapi"
 	"github.com/nlink-jp/slack-bot-mcp/internal/slackapi/writer"
 	"github.com/nlink-jp/slack-bot-mcp/internal/tools"
@@ -44,6 +45,10 @@ func runMCP(args []string, s streams, env config.Env) error {
 }
 
 func serveMCP(ctx context.Context, tok config.Tokens, opts slackapi.Options, protected []string, s streams) error {
+	if opts.Gate == nil {
+		// One window for every tool call of this process (design §2.2).
+		opts.Gate = ratewin.NewGate(ratewin.Clock{}).Wait
+	}
 	read := slackapi.NewReader(tok.Bot, opts)
 	who, err := authTest(ctx, read)
 	if err != nil {
