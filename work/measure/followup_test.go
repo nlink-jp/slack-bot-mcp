@@ -131,13 +131,16 @@ func TestLeftovers(t *testing.T) {
 		Messages []struct {
 			Text       string `json:"text"`
 			ReplyCount int    `json:"reply_count"`
+			BotID      string `json:"bot_id"`
+			Subtype    string `json:"subtype"`
 		} `json:"messages"`
 	}
 	resp.Decode(&h)
 	left := 0
 	for _, m := range h.Messages {
-		if strings.HasPrefix(m.Text, "slack-bot-mcp measurement") || m.Text == "x" {
+		if strings.HasPrefix(m.Text, "slack-bot-mcp ") || m.Text == "x" {
 			left++
+			fmt.Printf("  left: bot=%v subtype=%q replies=%d starts %q\n", m.BotID != "", m.Subtype, m.ReplyCount, m.Text[:min(len(m.Text), 40)])
 		}
 	}
 	fmt.Println("measurement posts left in the last 100:", left)
