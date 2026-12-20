@@ -74,5 +74,5 @@ The record of the measurements at the start of Phase 2a of the development plan.
 
 ## Where it differs from the design
 
-- **When `post_message`'s `thread_ts` names a message that does not exist, Slack does not refuse: it posts to the channel as an ordinary message.** The design does not cover this case. Text the agent meant only for a thread appears where everyone in the channel sees it. How to handle it goes to the user.
+- **When `post_message`'s `thread_ts` names a message that does not exist, Slack does not refuse: it posts to the channel as an ordinary message.** The design does not cover this case. Text the agent meant only for a thread appears where everyone in the channel sees it. The user chose to check that the parent message exists before posting (design §3.4, `post_message`).
 - That `chat.update` on someone else's message gives `cant_update_message` was not measured, since it would mean attempting to write to the user's message (design §3.4 relies on the documentation).

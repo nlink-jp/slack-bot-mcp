@@ -1,6 +1,6 @@
 # Detailed design: slack-bot-mcp
 
-> Status: Approved (2026-12-20, including the same day's revision for los's `split_delivery`)
+> Status: Approved (2026-12-20, including the same day's revision for los's `split_delivery` and the check of `post_message`'s `thread_ts` that followed Phase 2a's measurement)
 > Components and the reasons for decisions: [architecture](architecture.md)
 
 Per component: inputs, outputs, procedure, bounds, handling of errors and hostile input, and tests. What decides a test's expected result is never taken from the implementation, but from the RFCs, Slack's documentation, the measurement record and the los contract.
@@ -160,7 +160,9 @@ Channels are checked against `^[CGD][A-Z0-9]{2,20}$`, `ts` against `^\d{10}\.\d{
 
 - **`post_message`** `{channel, text, blocks?, thread_ts?}`
   - `text` is 1–40,000 characters (Slack silently cuts what is beyond, so we refuse). `blocks` is a JSON array of at most 50; its contents are left to Slack. With `blocks`, `text` is the fallback used for notifications and screen readers (said in the description).
-  - Result `{"channel", "ts"}`. los uses `result_id = "ts"`.
+  - With `thread_ts`, before posting, `conversations.replies` (`ts` = `thread_ts`, `limit` = 1) checks that the message is in the channel. On `thread_not_found` nothing is posted and the answer is `invalid_arguments` ("no message `thread_ts` in this channel"), because Slack does not refuse a `thread_ts` that does not exist: it posts to the channel as an ordinary message (measurement [2026-12-20 output core](work/2026-12-20-output-core-measurements.md)). A channel error (`not_in_channel` and the like) is returned as it is.
+  - When the token has no history permission (`*:history`) at all, or the check answers `missing_scope`, the message is posted without the check and the answer's `message.thread_ts` shows where it went. If it is not in a thread, the result carries `"in_thread": false` and a `note` saying that the `thread_ts` message was not found and the message went to the channel.
+  - Result `{"channel", "ts", "thread_ts"?}`. `thread_ts` is the `ts` of the parent of the thread it went into (naming a reply puts it in the parent's thread, so it can differ from the one given; same measurement). los uses `result_id = "ts"`.
   - DM channels (`D…`) can be written to — but only DMs the bot is in (ones a person opened). A new DM cannot be opened (`im:write` is not requested).
 - **`update_message`** `{channel, ts, text, blocks?}` → `{"channel", "ts"}`. Slack refuses others' posts (`cant_update_message` → `slack_error`).
 - **`delete_message`** `{channel, ts}` → `{"deleted": true}`.

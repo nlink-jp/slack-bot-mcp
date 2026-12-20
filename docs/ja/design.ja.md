@@ -1,6 +1,6 @@
 # 詳細設計：slack-bot-mcp
 
-> Status: Approved（2026-12-20。同日、los の `split_delivery` を受けた改訂も承認）
+> Status: Approved（2026-12-20。同日、los の `split_delivery` を受けた改訂と、段 2a の実測を受けた `post_message` の `thread_ts` の確かめも承認）
 > 部品と判断の理由：[アーキテクチャ](architecture.ja.md)
 
 部品ごとに、入力・出力・手順・上限・誤りと悪意のある入力の扱い・試験を書く。試験の「答えを決めるもの」は、実装から取らず、RFC・Slack の文書・実測の記録・los の約束から取る。
@@ -160,7 +160,9 @@ app_token = "xapp-…"              # watch に使うときだけ
 
 - **`post_message`** `{channel, text, blocks?, thread_ts?}`
   - `text` は 1〜40,000 文字（Slack は超えた分を黙って切るので、こちらで断る）。`blocks` は JSON の配列で 50 個まで、中身は Slack に任せる。`blocks` があるときの `text` は、通知と読み上げに使われる代わりの文である（説明に書く）。
-  - 結果 `{"channel", "ts"}`。los は `result_id = "ts"`。
+  - `thread_ts` があるときは、投稿の前に `conversations.replies`（`ts` = `thread_ts`、`limit` = 1）で、その投稿がチャンネルに在ることを確かめる。`thread_not_found` なら何も投稿せず `invalid_arguments`（「`thread_ts` の投稿がこのチャンネルに無い」）。Slack は在らない `thread_ts` を断らず、チャンネルにふつうの投稿として出すからである（実測 [2026-12-20 出力の中核](work/2026-12-20-output-core-measurements.ja.md)）。チャンネルの誤り（`not_in_channel` など）はそのまま返す。
+  - 履歴を読む権限（`*:history`）が 1 つも無いとき、または確かめが `missing_scope` になったときは、確かめずに投稿し、答えの `message.thread_ts` で行き先を見る。スレッドに入らなかったら、結果に `"in_thread": false` と「`thread_ts` の投稿が見つからず、チャンネルに投稿された」という `note` を付ける。
+  - 結果 `{"channel", "ts", "thread_ts"?}`。`thread_ts` は実際に入ったスレッドの親の `ts`（返事を指すと親のスレッドに入るので、渡したものと違うことがある。同じ実測）。los は `result_id = "ts"`。
   - DM のチャンネル（`D…`）にも書ける。ただし、ボットが入っている DM（人が始めた DM）だけで、新しく DM を始めることはできない（`im:write` を求めない）。
 - **`update_message`** `{channel, ts, text, blocks?}` → `{"channel", "ts"}`。他人の投稿は Slack が断る（`cant_update_message` → `slack_error`）。
 - **`delete_message`** `{channel, ts}` → `{"deleted": true}`。
