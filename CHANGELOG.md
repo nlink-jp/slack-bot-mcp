@@ -31,6 +31,10 @@ All notable changes to this project are documented here. The format follows
   wait would, returns `rate_limited` at once.
 - `get_user` reads names from the profile (the top-level full name is empty
   for deleted people) and reports Slackbot as a bot.
+- `search_joined` reads a channel named twice once, skips a listed channel
+  it cannot read with a note (not counted as scanned), and says when a
+  bound met while listing channels left nothing searched. A caller that
+  gives up gets an error, not a cut result.
 
 ## [0.1.0] - 2026-12-20
 
