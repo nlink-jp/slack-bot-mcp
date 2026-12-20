@@ -96,8 +96,16 @@ func tokenFor(tok map[string]string, who string) string {
 	return ""
 }
 
-// expand replaces $CHANNEL in values.
+// expand replaces $CHANNEL in values. A value "@file:<path>" is read from
+// that file, so a secret such as an action_token never appears on a command line.
 func expand(tok map[string]string, v string) string {
+	if p, ok := strings.CutPrefix(v, "@file:"); ok {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			fatal(err.Error())
+		}
+		return strings.TrimSpace(string(b))
+	}
 	return strings.ReplaceAll(v, "$CHANNEL", tok["CHANNEL"])
 }
 
