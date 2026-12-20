@@ -390,6 +390,50 @@ func TestEndToEnd(t *testing.T) {
 	if n := len(joined["messages"].([]any)); n < 2 {
 		t.Errorf("search_joined found %d", n)
 	}
+	// A thread reply is found, and told by thread_ts != ts (design §3.4).
+	replyFound := false
+	for _, x := range joined["messages"].([]any) {
+		mm := x.(map[string]any)
+		if mm["ts"] == replyTS {
+			replyFound = mm["thread_ts"] == parentTS
+		}
+	}
+	if !replyFound {
+		t.Error("search_joined did not find the person's thread reply")
+	}
+	// user keeps the person's posts only: the reply and the mention, not the
+	// bot's own post.
+	byUser := srv.call("search_joined", map[string]any{"query": marker, "user": s.person, "channels": []string{s.channel}, "days": 1})
+	got := map[any]bool{}
+	for _, x := range byUser["messages"].([]any) {
+		mm := x.(map[string]any)
+		if mm["user"] != s.person {
+			t.Error("search_joined with user returned another's post")
+		}
+		got[mm["ts"]] = true
+	}
+	if !got[replyTS] || !got[mentionTS] || got[parentTS] {
+		t.Errorf("search_joined with user: reply %v mention %v bot's post %v", got[replyTS], got[mentionTS], got[parentTS])
+	}
+	// list_members returns the person, with names, in the channel and in the
+	// DM; the bot itself is left out by default (design §3.4).
+	for _, where := range []struct{ name, id string }{{"the test channel", s.channel}, {"the DM", dm}} {
+		lm := srv.call("list_members", map[string]any{"channel": where.id})
+		person, bot := false, false
+		for _, x := range lm["members"].([]any) {
+			mm := x.(map[string]any)
+			switch mm["id"] {
+			case s.person:
+				person = str(mm, "name") != "" && mm["unresolved"] == nil
+			case s.botUser:
+				bot = true
+			}
+		}
+		if !person || bot {
+			t.Errorf("list_members in %s: the person with names %v, the bot listed %v", where.name, person, bot)
+		}
+	}
+	say("search_joined (thread reply, user), list_members (channel, DM): ok")
 	token := str(m, "action_token")
 	if _, e := srv.try("search_slack", map[string]any{"action_token": token, "query": "slack", "limit": 2}); e != "" {
 		t.Errorf("search_slack: %s", e)
