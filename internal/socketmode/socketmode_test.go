@@ -359,6 +359,50 @@ func TestLinkDisabledStopsReconnecting(t *testing.T) {
 	if opens != 1 {
 		t.Errorf("reconnected %d times after link_disabled", opens-1)
 	}
+	if !h.has("lost") {
+		t.Error("link_disabled did not report the connection lost: the time it is off would not be read back")
+	}
+}
+
+// After link_disabled, a failed open waits the recheck interval, not the
+// backoff, and the auth fault clears only once a connection has lived
+// ResetAfter (design §5.4).
+func TestLinkDisabledRecheck(t *testing.T) {
+	f := &fakeSlack{
+		open: func(n int) string {
+			if n == 2 {
+				return `{"ok":false,"error":"invalid_auth"}`
+			}
+			return ""
+		},
+		scripts: []func(*wstest.Peer){
+			func(p *wstest.Peer) {
+				p.Text(`{"type":"hello","num_connections":1}`)
+				p.Text(`{"type":"disconnect","reason":"link_disabled"}`)
+				p.Serve(nil)
+			},
+			nil, // the second open is refused
+			func(p *wstest.Peer) { // opened on the third try
+				p.Text(`{"type":"hello","num_connections":1}`)
+				p.Serve(nil)
+			},
+		}}
+	h := newRec()
+	run(t, f, h, func(o *Options) {
+		o.LinkDisabledRecheck = 300 * time.Millisecond
+		o.ResetAfter = 300 * time.Millisecond
+	})
+	eventually(t, "the first recheck", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.opens >= 2 })
+	t0 := time.Now()
+	eventually(t, "the second recheck", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.opens >= 3 })
+	if d := time.Since(t0); d < 250*time.Millisecond {
+		t.Errorf("a failed open after link_disabled was retried after %v, not the recheck interval", d)
+	}
+	eventually(t, "connected again", func() bool { return h.count("connected") >= 2 })
+	if h.has("fault auth false") {
+		t.Error("the auth fault cleared as soon as the connection opened")
+	}
+	eventually(t, "auth fault cleared", func() bool { return h.has("fault auth false") })
 }
 
 func TestStopClosesWithAHandshake(t *testing.T) {

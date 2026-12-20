@@ -331,7 +331,7 @@ A file that cannot be read or has the wrong shape is set aside with `.broken-<ti
 ### 5.4 The Socket Mode contract
 
 - `events_api`: pass the payload to `events`; once `sink` has taken it, send `{"envelope_id": "<id>"}`.
-- `disconnect`: for any `reason`, including ones other than `refresh_requested`, `warning`, `too_many_websockets`, open the new connection before closing the old (handling notices the old one receives meanwhile). `link_disabled` means Socket Mode was turned off: do not reconnect; send `health` (`auth`) and check again every 10 minutes.
+- `disconnect`: for any `reason`, including ones other than `refresh_requested`, `warning`, `too_many_websockets`, open the new connection before closing the old (handling notices the old one receives meanwhile). `link_disabled` means Socket Mode was turned off: do not reconnect; send `health` (`auth`) and check again every 10 minutes (a failed open waits 10 minutes too, not the backoff of §5.5). The connection counts as lost, so what comes while it is off is read back (§4.5). `health` goes back to `ok: true` only once a new connection has lived 1 minute, so it does not flip back and forth if Slack opens a connection only to disable it again.
 - `slash_commands`, `interactive`: acknowledge and drop (the manifest does not subscribe to them, so they should not come).
 - Anything unknown: drop and note.
 

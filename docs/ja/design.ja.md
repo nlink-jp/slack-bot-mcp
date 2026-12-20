@@ -331,7 +331,7 @@ app_token = "xapp-…"              # watch に使うときだけ
 ### 5.4 Socket Mode の約束
 
 - `events_api`：中身を `events` に渡し、`sink` が受け取ったら `{"envelope_id": "<id>"}` を返す。
-- `disconnect`：`reason` が `refresh_requested`・`warning`・`too_many_websockets` 以外を含めて、新しい接続を開いてから古いものを閉じる（古い接続にその間に届いた知らせも処理する）。`link_disabled` は、Socket Mode が無効にされたので、つなぎ直さずに `health`（`auth`）を出し、10 分ごとに確かめる。
+- `disconnect`：`reason` が `refresh_requested`・`warning`・`too_many_websockets` 以外を含めて、新しい接続を開いてから古いものを閉じる（古い接続にその間に届いた知らせも処理する）。`link_disabled` は、Socket Mode が無効にされたので、つなぎ直さずに `health`（`auth`）を出し、10 分ごとに確かめる（開けなかったときも、§5.5 の間隔でなく 10 分待つ）。接続は切れたものとして扱い、無効の間の分は読み直す（§4.5）。`health` が `ok: true` に戻るのは、新しい接続が 1 分生きてからにする（Slack が開かせてすぐまた無効にしたとき、行ったり来たりさせないため）。
 - `slash_commands`・`interactive`：受け取りの返事だけをして捨てる（マニフェストで受けていないので、本来は来ない）。
 - 知らないもの：捨てて記録する。
 

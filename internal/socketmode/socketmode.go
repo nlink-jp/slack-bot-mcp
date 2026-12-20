@@ -151,6 +151,12 @@ type Client struct {
 	suspect   bool
 	confirmed bool
 	checkAt   <-chan time.Time
+	// disabled: Socket Mode was turned off (link_disabled). Opening is
+	// tried every LinkDisabledRecheck, and the auth fault stays until a
+	// connection has lived ResetAfter (enableAt), so health does not flap
+	// if Slack opens a connection only to disable it again.
+	disabled bool
+	enableAt <-chan time.Time
 	stopping  bool
 }
 
@@ -190,7 +196,11 @@ func (c *Client) Run(ctx context.Context) {
 				if ctx.Err() != nil {
 					return
 				}
-				wait = time.After(c.failed(err))
+				d := c.failed(err)
+				if c.disabled {
+					d = c.o.LinkDisabledRecheck
+				}
+				wait = time.After(d)
 				continue
 			}
 			broken = false
@@ -205,8 +215,16 @@ func (c *Client) Run(ctx context.Context) {
 				c.fault(FaultAuth, true)
 				c.closeConn(c.current)
 				c.current = nil
+				c.h.Lost() // what comes while it is off is read back (design §4.5)
 				broken = true
+				c.disabled, c.enableAt = true, nil
 				wait = time.After(c.o.LinkDisabledRecheck)
+			}
+		case <-c.enableAt:
+			c.enableAt = nil
+			if c.current != nil && c.disabled {
+				c.disabled = false
+				c.fault(FaultAuth, false)
 			}
 		case e := <-c.ends:
 			if e == c.current {
@@ -381,6 +399,10 @@ func (c *Client) open(ctx context.Context, afterBreak bool) error {
 	c.o.Log(fmt.Sprintf("socketmode: connected; Slack counts %d connections for the app, %d of them this watch's", n, c.own(nil)))
 	c.helloArrived(n, nil)
 	for _, f := range []string{FaultAuth, FaultUnreachable, FaultRateLimited, FaultBadResponse} {
+		if f == FaultAuth && c.disabled {
+			c.enableAt = time.After(c.o.ResetAfter)
+			continue
+		}
 		c.fault(f, false)
 	}
 	c.h.Connected(afterBreak)
