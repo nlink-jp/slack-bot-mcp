@@ -57,6 +57,10 @@ work/fakesup/           a fake los supervisor for checking the watch on real Sla
 
 ## Gotchas
 
+- No Windows build (PLATFORMS has darwin/arm64 and linux only): `state`'s
+  flock and `upload_file`'s realPath re-check are no-ops there (`*_other.go`).
+  The `_other.go` files keep other systems compiling; do not add windows back
+  without those two.
 - Token values never reach an error or a log. `config` writes TOML errors by
   line and key only, because the decoder's messages can quote the file.
 - Environment variables are read only when named (`--bot-token-env`,

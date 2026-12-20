@@ -5,6 +5,8 @@
 
 Per component: inputs, outputs, procedure, bounds, handling of errors and hostile input, and tests. What decides a test's expected result is never taken from the implementation, but from the RFCs, Slack's documentation, the measurement record and the los contract.
 
+The supported systems are macOS (arm64) and Linux (amd64, arm64). No Windows build is shipped (2026-12-20, the user's decision): on Windows, the lock that refuses a second watch on the same state directory (§4.1) and `upload_file`'s check after opening (§3.4) do not work (finding of the independent verification before release).
+
 ## 1. Commands and configuration (config)
 
 ### 1.1 Commands

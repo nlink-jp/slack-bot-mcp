@@ -12,8 +12,10 @@ LDFLAGS := -ldflags "-s -w -X $(MODULE)/cmd.Version=$(VERSION)"
 CODESIGN_IDENTITY ?= Developer ID Application
 NOTARY_PROFILE    ?= nlink-jp-notary
 
-# darwin ships arm64 only (no amd64, no universal). linux/windows keep their matrix.
-PLATFORMS := darwin/arm64 linux/amd64 linux/arm64 windows/amd64
+# darwin ships arm64 only (no amd64, no universal). No windows build: the
+# state lock and upload_file's check after opening do not work there
+# (design, start).
+PLATFORMS := darwin/arm64 linux/amd64 linux/arm64
 
 .PHONY: build build-all package verify-release test vet check clean help vuln e2e
 

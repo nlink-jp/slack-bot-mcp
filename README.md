@@ -187,6 +187,10 @@ slack-bot-mcp watch --format jsonl --profile <name> [--state-dir <path>]
 - `gap` names a range older than 7 days that was not read back.
 - It ends on SIGINT or SIGTERM, closing the connection with the closing handshake.
 
+## Supported systems
+
+macOS (arm64) and Linux (amd64, arm64). There is no Windows build: the lock that keeps a second watch off the same state and `upload_file`'s check after opening a file do not work there.
+
 ## Build
 
 ```bash

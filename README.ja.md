@@ -187,6 +187,10 @@ slack-bot-mcp watch --format jsonl --profile <名前> [--state-dir <パス>]
 - `gap` は、読み直さなかった 7 日より前の範囲を示します。
 - SIGINT・SIGTERM で、閉じる手順で接続を閉じて終わります。
 
+## 対応する OS
+
+macOS（arm64）と Linux（amd64・arm64）です。Windows 版はありません。同じ状態を使う 2 つ目の見張りを断る錠と、`upload_file` のファイルを開いた後の確かめが、Windows では効かないためです。
+
 ## ビルド
 
 ```bash

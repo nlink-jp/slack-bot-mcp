@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Builds for macOS (arm64) and Linux (amd64, arm64). There is no Windows
+  build: the state lock and `upload_file`'s check after opening do not work
+  there.
 - The settings file of named profiles (`~/.config/slack-bot-mcp/config.toml`,
   mode 600) and `profile add | list | remove`, which read tokens without
   showing them.
