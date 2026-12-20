@@ -1,0 +1,24 @@
+# Build artifacts
+dist/
+
+# Go
+*.test
+*.out
+
+# Credentials and local configuration
+.env
+.env.*
+config.toml
+*.local.*
+
+# macOS
+.DS_Store
+
+# Editor
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Claude Code local settings
+.claude/
