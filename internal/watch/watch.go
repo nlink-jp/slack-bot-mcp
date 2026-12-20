@@ -31,7 +31,6 @@ const (
 	recentKeys    = 10000
 	sourceSocket  = "socket"
 	sourceCatchup = "catchup"
-	reasonSplit   = "split_delivery"
 )
 
 // Sink takes what the watch finds (los.Sink).
@@ -42,6 +41,12 @@ type Sink interface {
 	Room() <-chan struct{}
 	// Fault reports a fault's start or end.
 	Fault(source, reason string, on bool)
+	// Split reports a confirmed split of the app's events (on) or its end
+	// (design §5.6), with Slack's count and this watch's.
+	Split(on bool, num, own int)
+	// Gap reports a range older than 7 days that was not read back; the
+	// watch has logged it.
+	Gap(from, to time.Time)
 	// Run sends and reads until the sink's input ends; onWatch gets the
 	// watched posts each time they are given.
 	Run(ctx context.Context, onWatch func([]events.Post)) error
@@ -123,6 +128,7 @@ type watcher struct {
 	singles       []events.Post
 	replay        []events.Notice
 	own           []ownPost
+	gapFrom       time.Time // the last gap reported
 }
 
 // Run runs the watch until the sink's input ends or ctx ends, then closes the
@@ -471,7 +477,7 @@ func (h *handler) Suspect(lastClean time.Time, s socketmode.Split) {
 func (h *handler) SplitConfirmed(s socketmode.Split) {
 	w := h.w()
 	w.o.Log(fmt.Sprintf("watch: the app's events are split with another connection (Slack counts %d, this watch has %d); another watch or tool is using the app", s.NumConnections, s.Own))
-	w.o.Sink.Fault(sourceSocket, reasonSplit, true)
+	w.o.Sink.Split(true, s.NumConnections, s.Own)
 }
 
 func (h *handler) SplitCleared(confirmed bool) {
@@ -482,7 +488,7 @@ func (h *handler) SplitCleared(confirmed bool) {
 	w.poke()
 	w.mu.Unlock()
 	if confirmed {
-		w.o.Sink.Fault(sourceSocket, reasonSplit, false)
+		w.o.Sink.Split(false, 0, 0)
 	}
 }
 
@@ -574,8 +580,12 @@ func (w *watcher) runJobs(ctx context.Context, reader *catchup.Reader) bool {
 	if start != nil {
 		from := start.Add(-Margin)
 		if floor := w.o.Now().Add(-catchup.MaxDepth); from.Before(floor) {
-			w.o.Log(fmt.Sprintf("watch: replies and reactions from %s to %s are older than 7 days and were not read back",
-				from.UTC().Format(time.RFC3339), floor.UTC().Format(time.RFC3339)))
+			if !from.Equal(w.gapFrom) {
+				w.gapFrom = from
+				w.o.Log(fmt.Sprintf("watch: what came from %s to %s is older than 7 days and was not read back",
+					from.UTC().Format(time.RFC3339), floor.UTC().Format(time.RFC3339)))
+				w.o.Sink.Gap(from, floor)
+			}
 			from = floor
 		}
 		err := reader.Posts(ctx, posts, from)

@@ -212,6 +212,13 @@ func (s *Sink) poke() {
 	}
 }
 
+// Split sends split_delivery as a fault of the connection (design §5.6).
+func (s *Sink) Split(on bool, _, _ int) { s.Fault("socket", "split_delivery", on) }
+
+// Gap: the los form reports it on standard error only, which the watch has
+// done (design §4.5).
+func (s *Sink) Gap(_, _ time.Time) {}
+
 // Fault records that source has (on) or no longer has a fault for reason,
 // and sends health when the set of faults changes as design §6.1 says:
 // ok:false for each new reason, ok:true when the set becomes empty.

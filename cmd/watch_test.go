@@ -25,8 +25,9 @@ func TestWatchUsage(t *testing.T) {
 	env := withProfile(t)
 	for args, want := range map[string]string{
 		"":                                "--format is required",
-		"--format jsonl":                  "not available in this version",
 		"--format text":                   `--format "text"`,
+		"--format jsonl --means slack":    "--means is for --format los",
+		"--format jsonl --state-dir rel":  "not an absolute path",
 		"--format los --means Slack":      "not a los means name",
 		"--format los --state-dir /tmp/x": "--state-dir is for --format jsonl",
 		"--format los extra":              "takes no arguments",
@@ -58,7 +59,10 @@ const (
 
 // fakeWorkspace is a fake Slack for the whole watch: auth.test, the reads
 // and a Socket Mode connection that sends one reply.
-func fakeWorkspace(t *testing.T) (slackapi.Options, chan string) {
+func fakeWorkspace(t *testing.T, sent ...string) (slackapi.Options, chan string) {
+	if len(sent) == 0 {
+		sent = []string{fmt.Sprintf(`{"type":"message","channel":%q,"user":%q,"text":"live","ts":"1797744425.241149","thread_ts":%q}`, wChan, wHuman, wPost)}
+	}
 	acks := make(chan string, 8)
 	var mu sync.Mutex
 	opens := 0
@@ -70,7 +74,9 @@ func fakeWorkspace(t *testing.T) (slackapi.Options, chan string) {
 			}
 			defer p.Close()
 			p.Text(`{"type":"hello","num_connections":1}`)
-			p.Text(fmt.Sprintf(`{"type":"events_api","envelope_id":"env1","payload":{"event_id":"Ev1","event_time":1797744425,"event":{"type":"message","channel":%q,"user":%q,"text":"live","ts":"1797744425.241149","thread_ts":%q}}}`, wChan, wHuman, wPost))
+			for i, e := range sent {
+				p.Text(fmt.Sprintf(`{"type":"events_api","envelope_id":"env%d","payload":{"event_id":"Ev%d","event_time":1797744425,"event":%s}}`, i+1, i+1, e))
+			}
 			p.Serve(func(s string) { acks <- s })
 			return
 		}
@@ -202,3 +208,61 @@ func TestWatchUnderAFakeSupervisor(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
+// The jsonl form: the bot's own post is watched with no los, its reply and a
+// DM come out as lines, the state goes to the default directory, and the
+// watch ends when its context does (as on SIGINT).
+func TestWatchJSONL(t *testing.T) {
+	env := withProfile(t)
+	own := `{"type":"message","channel":"` + wChan + `","user":"U0TESTBOT","bot_id":"B0TESTBOT","text":"mine","ts":"1797744420.000001"}`
+	reply := `{"type":"message","channel":"` + wChan + `","user":"` + wHuman + `","text":"to the bot","ts":"1797744425.241149","thread_ts":"1797744420.000001"}`
+	dm := `{"type":"message","channel":"D0TESTDM","channel_type":"im","user":"` + wHuman + `","text":"hi","ts":"1797744426.000001"}`
+	api, acks := fakeWorkspace(t, own, reply, dm)
+	outR, outW := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- watchWith(ctx, []string{"--format", "jsonl"}, streams{in: nil, out: outW, err: io.Discard}, env, watchSetup{
+			api: api, socket: socketmode.Options{AllowURL: func(u *url.URL) bool { return u.Scheme == "ws" }},
+		})
+		outW.Close()
+	}()
+	sc := bufio.NewScanner(outR)
+	var got []map[string]any
+	for len(got) < 2 && sc.Scan() {
+		var m map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+			t.Fatalf("a line that is not JSON: %q", sc.Text())
+		}
+		got = append(got, m)
+	}
+	if len(got) != 2 || got[0]["type"] != "reply" || got[0]["text"] != "to the bot" || got[1]["type"] != "dm" {
+		t.Fatalf("lines %v", got)
+	}
+	for range 3 {
+		select {
+		case <-acks:
+		case <-time.After(5 * time.Second):
+			t.Fatal("not every event was acknowledged")
+		}
+	}
+	cancel()
+	go io.Copy(io.Discard, outR)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watch did not end")
+	}
+	dir := filepath.Join(env.Home, "Library", "Application Support", "slack-bot-mcp", "state", "dev")
+	st, err := os.Stat(dir)
+	if err != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("state directory: %v %v", st, err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "own_posts.json"))
+	if err != nil || !strings.Contains(string(b), "1797744420.000001") {
+		t.Errorf("own_posts.json: %s %v", b, err)
+	}
+}

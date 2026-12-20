@@ -78,6 +78,16 @@ func SearchPaths(env Env) []string {
 	return out
 }
 
+// StateRoot is where the jsonl form's watch keeps its state by default, a
+// directory per profile (design §4.1): ~/Library/Application Support/
+// slack-bot-mcp/state. "" when the home directory is unknown.
+func StateRoot(env Env) string {
+	if env.Home == "" {
+		return ""
+	}
+	return filepath.Join(env.Home, "Library", "Application Support", appName, "state")
+}
+
 // WritePath is where profile writes: ~/.config/slack-bot-mcp/config.toml
 // (design §1.4).
 func WritePath(env Env) (string, error) {

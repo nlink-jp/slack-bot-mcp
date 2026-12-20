@@ -32,7 +32,7 @@ func Execute() {
 const usage = `usage:
   slack-bot-mcp mcp     [--profile <name>] [--bot-token-env <name>]
   slack-bot-mcp watch   [--profile <name>] [--bot-token-env <name>] [--app-token-env <name>]
-                        --format los [--means <name>]
+                        --format los|jsonl [--means <name>] [--state-dir <path>]
   slack-bot-mcp profile add <name> | list | remove <name>
   slack-bot-mcp doctor  [--profile <name>] [--bot-token-env <name>] [--app-token-env <name>]
   slack-bot-mcp --version

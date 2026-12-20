@@ -259,6 +259,14 @@ func (m *memSink) Fault(source, reason string, on bool) {
 	m.mu.Unlock()
 }
 
+func (m *memSink) Split(on bool, num, own int) { m.Fault("socket", "split_delivery", on) }
+
+func (m *memSink) Gap(from, to time.Time) {
+	m.mu.Lock()
+	m.faults = append(m.faults, "gap "+from.UTC().Format(time.RFC3339)+" "+to.UTC().Format(time.RFC3339))
+	m.mu.Unlock()
+}
+
 func (m *memSink) Run(ctx context.Context, onWatch func([]events.Post)) error {
 	for {
 		select {
@@ -761,4 +769,16 @@ func TestOwnPosts(t *testing.T) {
 	if r.sink.has(replyKey(gone)) {
 		t.Error("a reply to a post seen more than 7 days ago was reported")
 	}
+	// The stretch older than 7 days is reported once, as a gap.
+	eventually(t, "the gap", func() bool {
+		r.sink.mu.Lock()
+		defer r.sink.mu.Unlock()
+		n := 0
+		for _, f := range r.sink.faults {
+			if strings.HasPrefix(f, "gap ") {
+				n++
+			}
+		}
+		return n == 1
+	})
 }
