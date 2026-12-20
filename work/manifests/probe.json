@@ -1,8 +1,11 @@
 {
-  "_metadata": { "major_version": 2, "minor_version": 1 },
+  "_metadata": {
+    "major_version": 2,
+    "minor_version": 1
+  },
   "display_information": {
-    "name": "sbm-probe-read",
-    "description": "slack-bot-mcp measurement: reading app (watch, read, search)"
+    "name": "sbm-probe",
+    "description": "slack-bot-mcp measurement: the single app (post, watch, read, search)"
   },
   "features": {
     "app_home": {
@@ -10,11 +13,17 @@
       "messages_tab_enabled": true,
       "messages_tab_read_only_enabled": false
     },
-    "bot_user": { "display_name": "sbm-probe-read", "always_online": false }
+    "bot_user": {
+      "display_name": "sbm-probe",
+      "always_online": false
+    }
   },
   "oauth_config": {
     "scopes": {
       "bot": [
+        "files:write",
+        "reactions:write",
+        "chat:write",
         "channels:history",
         "groups:history",
         "im:history",
