@@ -143,10 +143,13 @@ func TestErrorKinds(t *testing.T) {
 
 func TestBadResponses(t *testing.T) {
 	for name, h := range map[string]func(w http.ResponseWriter){
-		"not JSON":    func(w http.ResponseWriter) { w.WriteHeader(502); io.WriteString(w, "<html>bad gateway</html>") },
-		"no ok":       func(w http.ResponseWriter) { ok(w, `{"error":"x"}`) },
-		"too large":   func(w http.ResponseWriter) { ok(w, `{"ok":true,"x":"`+strings.Repeat("a", MaxBody)+`"}`) },
-		"a redirect":  func(w http.ResponseWriter) { w.Header().Set("Location", "https://example.invalid/"); w.WriteHeader(302) },
+		"not JSON":  func(w http.ResponseWriter) { w.WriteHeader(502); io.WriteString(w, "<html>bad gateway</html>") },
+		"no ok":     func(w http.ResponseWriter) { ok(w, `{"error":"x"}`) },
+		"too large": func(w http.ResponseWriter) { ok(w, `{"ok":true,"x":"`+strings.Repeat("a", MaxBody)+`"}`) },
+		"a redirect": func(w http.ResponseWriter) {
+			w.Header().Set("Location", "https://example.invalid/")
+			w.WriteHeader(302)
+		},
 		"wrong shape": func(w http.ResponseWriter) { ok(w, `[1,2]`) },
 	} {
 		_, srv := newFake(t, func(w http.ResponseWriter, r *http.Request, n int) { h(w) })
