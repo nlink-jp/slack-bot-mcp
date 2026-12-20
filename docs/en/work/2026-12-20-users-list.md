@@ -24,3 +24,7 @@ Before designing `find_user` (a tool that finds people by name), what `users.lis
 ## Not measured
 
 - With a single person not deleted, how display names fill in a workspace where many people set their own, and reading two pages or more, were not measured. Pages are read with the same `cursor` form as `users.conversations` (Slack's documentation), which the watch and the tools already rely on.
+
+## Afterwards (2026-12-20)
+
+Of "What the design takes from it" above, `find_user`'s matching (on names and `*_normalized` names) is not used, since `find_user` was withdrawn. What the design keeps is reading names from `profile`, `deleted`, and Slackbot as `is_bot` (`get_user`, `list_members`).

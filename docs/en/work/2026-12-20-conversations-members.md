@@ -20,3 +20,18 @@ Before designing `list_members`, a tool that returns a channel's members, what `
 - `list_members` works for private channels and DMs. The bot itself is in the result, so leaving bots out by default leaves the bot out too (`include_bots` lists them).
 - An empty next page is not an error. `next_cursor` is returned as it is.
 - A page of 30 with `users.info` for each member takes about 5 seconds. A page holds at most 30 (as in the official tool).
+
+## Measured after the design review (M10)
+
+The independent review of the design asked whether `list_members` could read the members of a public channel the bot is not in. M9 had not measured public channels, so this was measured with the bot token (`work/measure/nonmember_test.go`; it prints kinds, counts and error names only, no ID).
+
+| What was checked | Result |
+|---|---|
+| `conversations.list` (public channels) | 19; the bot is in none |
+| `conversations.members` on a public channel the bot is not in | Answered (2 people on the page) |
+| `conversations.info`'s `is_member`: a public channel the bot is not in | Present, false |
+| Same: a private channel the bot is in | Present, true |
+| Same: the bot's 2 DMs | One `channel_not_found` (seemingly the DM with Slackbot, known from Phase 3 to be unreadable); one answered without `is_member` |
+| `conversations.members` on the bot's 2 DMs | Both answered |
+
+What the design takes from it: `list_members` refuses a conversation the bot is not in, deciding membership from the `users.conversations` list (`is_member` is not used, as DMs do not carry it).
