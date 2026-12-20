@@ -248,8 +248,10 @@ const MaxQuerySlack = 500
 var actionToken = regexp.MustCompile(`^[A-Za-z0-9.]{1,256}$`)
 
 type slackSearchArgs struct {
-	ActionToken string `json:"action_token"`
-	Query       string `json:"query"`
+	ActionToken string  `json:"action_token"`
+	Query       string  `json:"query"`
+	Limit       *int    `json:"limit"`
+	Cursor      *string `json:"cursor"`
 }
 
 type slackHit struct {
@@ -264,6 +266,7 @@ type slackHit struct {
 
 type slackSearchResult struct {
 	Messages        []slackHit `json:"messages"`
+	NextCursor      string     `json:"next_cursor,omitempty"`
 	Omitted         int        `json:"omitted,omitempty"`
 	Note            string     `json:"note,omitempty"`
 	TruncatedFields []string   `json:"truncated_fields,omitempty"`
@@ -280,7 +283,25 @@ func (h *handlers) searchSlack(ctx context.Context, a slackSearchArgs) (any, err
 	if n := utf8.RuneCountInString(a.Query); n < 1 || n > MaxQuerySlack {
 		return nil, invalid("query", "query is 1 to %d characters", MaxQuerySlack)
 	}
-	resp, err := h.slack.Read.Call(ctx, slackapi.AssistantSearchContext, slackapi.Args{"action_token": a.ActionToken, "query": a.Query})
+	// limit and cursor take effect (measurement M6): a cursor given to
+	// another query silently finds nothing, so it is tied to its query. The
+	// action_token is left out of the tie: a newer one continues the same
+	// search.
+	query := map[string]string{"query": a.Query}
+	cursor, err := decodeCursor("search_slack", query, deref(a.Cursor))
+	if err != nil {
+		return nil, err
+	}
+	args := slackapi.Args{"action_token": a.ActionToken, "query": a.Query}
+	if a.Limit != nil {
+		limit, err := checkRange("limit", a.Limit, 1, 20, 20)
+		if err != nil {
+			return nil, err
+		}
+		args["limit"] = limit
+	}
+	setIf(args, "cursor", cursor)
+	resp, err := h.slack.Read.Call(ctx, slackapi.AssistantSearchContext, args)
 	var se *slackapi.Error
 	if errors.As(err, &se) && se.Kind == slackapi.KindInvalidActionToken {
 		return nil, mcptool.NewError(toolerr.CodeActionTokenGone, tokenGone)
@@ -289,6 +310,10 @@ func (h *handlers) searchSlack(ctx context.Context, a slackSearchArgs) (any, err
 		return nil, toolerr.FromSlack(err)
 	}
 	var raw struct {
+		PageLimitReached bool `json:"page_limit_reached"`
+		Meta             struct {
+			NextCursor string `json:"next_cursor"`
+		} `json:"response_metadata"`
 		Results struct {
 			Messages []struct {
 				ChannelID    string `json:"channel_id"`
@@ -323,9 +348,20 @@ func (h *handlers) searchSlack(ctx context.Context, a slackSearchArgs) (any, err
 	if truncated {
 		out.Note = truncatedNote
 	}
+	if raw.PageLimitReached {
+		const last = "Slack returns no more pages for this search"
+		if out.Note != "" {
+			out.Note += "; " + last
+		} else {
+			out.Note = last
+		}
+	} else {
+		out.NextCursor = encodeCursor("search_slack", query, raw.Meta.NextCursor)
+	}
 	out.TruncatedFields = t.list()
 	if tooLarge(out) {
-		out.Note = "the result was too large, so the last messages were left out"
+		out.NextCursor = ""
+		out.Note = "the result was too large, so the last messages were left out and there is no next_cursor: search again with a lower limit"
 		dropped, err := fitList(&out, &out.Messages)
 		if err != nil {
 			return nil, mcptool.NewError(toolerr.CodeResponseTooLarge, "even one message does not fit in a result; read it with read_thread's message_ts")

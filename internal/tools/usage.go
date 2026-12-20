@@ -31,7 +31,7 @@ operator for one that is missing.
 		"read_channel":   "a channel's messages, newest first, without thread replies. limit 1-100 (20); oldest and latest are ts.",
 		"read_thread":    "a thread, oldest first. message_ts and text_offset read one long text 16000 characters at a time.",
 		"search_joined":  "find a text (case ignored) in the channels and DMs the bot is in, newest first, over days 1-30 (7). Thread replies are not searched. At most 40 calls to Slack and 5000 messages: past that, incomplete says why and which channels were not read to the end.",
-		"search_slack":   "Slack's own search of the workspace, with the action_token of a mention or DM (valid about 20 to 30 minutes); finds what that person may see in public channels.",
+		"search_slack":   "Slack's own search of the workspace, with the action_token of a mention or DM (valid about 20 to 30 minutes); finds what that person may see in public channels. limit 1-20 (20).",
 		"list_channels":  "the channels and DMs the bot is in. limit 1-200 (100).",
 		"get_user":       "a person by user ID.",
 		"upload_file":    "send a file from your work directory (work_dir, and path inside it) to a channel, or into a thread with thread_ts. At most 50 MiB. Credential files, this server's settings and state, and links are refused.",

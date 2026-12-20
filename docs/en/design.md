@@ -184,7 +184,7 @@ Channels are checked against `^[CGD][A-Z0-9]{2,20}$`, `ts` against `^\d{10}\.\d{
   - Result: matching messages (newest first, `read_channel`'s shape plus `channel`) and `scanned` (channels and messages).
 - **`search_slack`** `{action_token, query, limit?, cursor?}`
   - `action_token` is 1–256 characters of `[A-Za-z0-9.]`. `query` is 1–500 characters.
-  - `limit` (1–20 in the documentation) and `cursor` are declared only after measuring at the start of Phase 3 that they work (development plan). If they do not, they are not declared. `channel_types` is not accepted (measurement M3).
+  - `limit` is 1–20 (left out, Slack's default of 20), and `cursor` is wrapped and tied to the query (`query`), as with the other tools. Both were measured to take effect (M6: a `cursor` given to another query silently finds nothing, and 21 is silently lowered to 20). The `action_token` is not part of the tie, so a newer one continues the same search. `channel_types` is not accepted (measurement M3).
   - If the response has `page_limit_reached: true`, return no `next_cursor` and say in the result that Slack returns no further pages (documentation).
   - `invalid_action_token` is returned as `action_token_expired`, saying "an `action_token` stops working about 20–30 minutes after it is received; a new mention or DM is needed".
   - Result: a list of messages (`channel`, `ts`, `user`, `text` (tier-1 bound), `permalink`).

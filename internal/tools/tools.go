@@ -167,7 +167,8 @@ func (h *handlers) tools() []entry {
 			return mcptool.Add(s, mcptool.Tool{Name: "search_slack", Annotations: json.RawMessage(readOnly),
 				Description: "Search the workspace with Slack's own search, for the person who mentioned or DMed the bot: pass the action_token that came with that mention or DM. It works for about 20 to 30 minutes after it, and finds what that person may see in public channels.",
 				InputSchema: schema(`"action_token","query"`, `"action_token":{"type":"string","description":"The action_token of the mention or DM, as the watch gave it."},`+
-					`"query":{"type":"string","description":"What to search for, 1 to 500 characters, in Slack's search syntax."}`)}, h.searchSlack)
+					`"query":{"type":"string","description":"What to search for, 1 to 500 characters, in Slack's search syntax."},`+
+					`"limit":{"type":"integer","minimum":1,"maximum":20,"description":"The most messages a page. Default 20."},`+pCursor)}, h.searchSlack)
 		})
 	}
 	if h.has(readScopes...) {

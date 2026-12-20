@@ -177,3 +177,38 @@ func TestSearchSlack(t *testing.T) {
 		toolError(t, tooltest.Call(t, c, "search_slack", args), toolerr.CodeInvalidArguments)
 	}
 }
+
+// limit and cursor (measurement M6): the cursor is tied to its query, a
+// limit outside 1-20 is refused, and page_limit_reached ends the pages.
+func TestSearchSlackPages(t *testing.T) {
+	answer := `{"ok":true,"results":{"messages":[{"channel_id":"C0TEST01","message_ts":"1712345678.000100","content":"a"}]},"response_metadata":{"next_cursor":"c2xhY2stY3Vyc29y"}}`
+	f := &fakeSlack{answers: map[string]func(map[string]any) string{
+		"assistant.search.context": func(map[string]any) string { return answer },
+	}}
+	c := open(t, f, all)
+	var out slackSearchResult
+	result(t, tooltest.Call(t, c, "search_slack", `{"action_token":"abc","query":"report","limit":2}`), &out)
+	if out.NextCursor == "" || out.NextCursor == "c2xhY2stY3Vyc29y" {
+		t.Fatalf("cursor %q", out.NextCursor)
+	}
+	if a := f.last(t, "assistant.search.context"); a["limit"] != "2" || a["cursor"] != nil {
+		t.Errorf("sent %v", a)
+	}
+	// A newer action_token continues the same search.
+	result(t, tooltest.Call(t, c, "search_slack", `{"action_token":"newer","query":"report","cursor":"`+out.NextCursor+`"}`), &out)
+	if a := f.last(t, "assistant.search.context"); a["cursor"] != "c2xhY2stY3Vyc29y" || a["limit"] != nil {
+		t.Errorf("sent %v", a)
+	}
+	toolError(t, tooltest.Call(t, c, "search_slack", `{"action_token":"abc","query":"other","cursor":"`+out.NextCursor+`"}`), toolerr.CodeInvalidArguments)
+	toolError(t, tooltest.Call(t, c, "read_channel", `{"channel":"C0TEST01","cursor":"`+out.NextCursor+`"}`), toolerr.CodeInvalidArguments)
+	for _, l := range []string{"0", "21"} {
+		toolError(t, tooltest.Call(t, c, "search_slack", `{"action_token":"abc","query":"x","limit":`+l+`}`), toolerr.CodeInvalidArguments)
+	}
+
+	answer = `{"ok":true,"page_limit_reached":true,"results":{"messages":[]},"response_metadata":{"next_cursor":"bW9yZQ=="}}`
+	out = slackSearchResult{}
+	result(t, tooltest.Call(t, c, "search_slack", `{"action_token":"abc","query":"report"}`), &out)
+	if out.NextCursor != "" || !strings.Contains(out.Note, "no more pages") {
+		t.Errorf("%+v", out)
+	}
+}

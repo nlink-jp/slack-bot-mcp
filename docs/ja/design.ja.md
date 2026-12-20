@@ -184,7 +184,7 @@ app_token = "xapp-…"              # watch に使うときだけ
   - 結果：一致した投稿（新しい順、`channel` を足した `read_channel` の形）、`scanned`（チャンネル数と投稿数）。
 - **`search_slack`** `{action_token, query, limit?, cursor?}`
   - `action_token` は 1〜256 文字の `[A-Za-z0-9.]`。`query` は 1〜500 文字。
-  - `limit`（文書では 1〜20）・`cursor` は、効くことを段 3 の初めに実測してから宣言する（開発計画）。効かなければ宣言しない。`channel_types` は受けない（実測 M3）。
+  - `limit` は 1〜20（省けば Slack の既定の 20）、`cursor` はほかの道具と同じく問い合わせ（`query`）に結び付けて包む。どちらも効くことを実測した（M6：別の問い合わせに渡した `cursor` は黙って 0 件になり、21 は黙って 20 になる）。`action_token` は結び付けに含めない（新しいもので同じ検索を続けられる）。`channel_types` は受けない（実測 M3）。
   - 応答に `page_limit_reached: true` があれば、`next_cursor` を返さず、「これ以上のページは Slack が返さない」と結果に書く（文書）。
   - `invalid_action_token` は `action_token_expired` として返し、「`action_token` は受け取ってから 20〜30 分ほどで使えなくなる。新しい話しかけが要る」と書く。
   - 結果：投稿の一覧（`channel`・`ts`・`user`・`text`（1 段目の上限）・`permalink`）。
