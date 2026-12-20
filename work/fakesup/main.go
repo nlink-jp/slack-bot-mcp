@@ -10,8 +10,12 @@
 //	go run -tags measure ./work/fakesup -profile dev -work <dir>         # watch the same parent again
 //	go run -tags measure ./work/fakesup -profile dev -work <dir> -cleanup
 //
+//	go run -tags measure ./work/fakesup -profile dev -work <dir> -tools  # Phase 3: the new tools through mcp
+//
 // The parent goes in the first private channel the bot is in. <dir> keeps
-// the watch's state (state/) and the parent (parent.json) between runs.
+// the watch's state (state/) and the parent (parent.json) between runs, and
+// the last action_token seen (action_token, mode 600), which is never
+// printed: -tools passes it to search_slack.
 package main
 
 import (
@@ -40,6 +44,7 @@ var (
 	work    = flag.String("work", "", "the directory kept between runs (absolute)")
 	post    = flag.Bool("post", false, "post a new parent")
 	cleanup = flag.Bool("cleanup", false, "delete the parent and stop")
+	useTools = flag.Bool("tools", false, "call search_slack, search_joined and upload_file through mcp, and stop")
 	bin     = flag.String("bin", "dist/slack-bot-mcp", "the watch's binary")
 )
 
@@ -49,11 +54,17 @@ type parent struct {
 }
 
 var (
-	ids = regexp.MustCompile(`\b[CGDUWBTA][A-Z0-9]{6,}\b`)
-	tss = regexp.MustCompile(`\b\d{10}\.\d{6}\b`)
+	ids    = regexp.MustCompile(`\b[CGDUWBTA][A-Z0-9]{6,}\b`)
+	tss    = regexp.MustCompile(`\b\d{10}\.\d{6}\b`)
+	tokens = regexp.MustCompile(`"action_token":"([^"]*)"`)
 )
 
-func mask(s string) string { return tss.ReplaceAllString(ids.ReplaceAllString(s, "<id>"), "<ts>") }
+func mask(s string) string {
+	s = tokens.ReplaceAllStringFunc(s, func(m string) string {
+		return fmt.Sprintf(`"action_token":"<%d characters>"`, len(tokens.FindStringSubmatch(m)[1]))
+	})
+	return tss.ReplaceAllString(ids.ReplaceAllString(s, "<id>"), "<ts>")
+}
 
 var outMu sync.Mutex
 
@@ -111,7 +122,7 @@ func run() error {
 		}
 		ch := list.Channels[0].ID
 		resp, err = w.Call(ctx, writer.ChatPostMessage, slackapi.Args{"channel": ch,
-			"text": "slack-bot-mcp watch check (Phase 2b): please reply in this thread and add a reaction"})
+			"text": "slack-bot-mcp watch check: please reply in this thread and add a reaction"})
 		if err != nil {
 			return err
 		}
@@ -128,6 +139,9 @@ func run() error {
 	}
 	if p.TS == "" {
 		return fmt.Errorf("no parent: run with -post first")
+	}
+	if *useTools {
+		return callTools(ctx, p)
 	}
 
 	cmd := exec.Command(*bin, "watch", "--format", "los", "--profile", *profile)
@@ -168,6 +182,9 @@ func run() error {
 			switch m["type"] {
 			case "stimulus":
 				say("stimulus %s", sc.Text())
+				if t := tokens.FindStringSubmatch(sc.Text()); t != nil {
+					os.WriteFile(filepath.Join(*work, "action_token"), []byte(t[1]), 0o600)
+				}
 				send(fmt.Sprintf(`{"type":"ack","seq":%v}`, m["seq"]))
 			case "health":
 				say("health %s", sc.Text())
