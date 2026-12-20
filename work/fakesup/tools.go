@@ -80,9 +80,12 @@ func callTools(ctx context.Context, p parent) error {
 
 	if tok, err := os.ReadFile(filepath.Join(*work, "action_token")); err == nil {
 		say("search_slack with the saved action_token (%d characters)", len(tok))
-		call("search_slack", map[string]any{"action_token": string(tok), "query": "slack-bot-mcp"})
+		call("search_slack", map[string]any{"action_token": string(tok), "query": *searchQuery, "limit": 5})
 	} else {
 		say("no saved action_token: mention the bot while the watch runs first")
+	}
+	if *searchOnly {
+		return nil
 	}
 	call("search_joined", map[string]any{"query": "slack-bot-mcp", "days": 7})
 	file := filepath.Join(*work, "upload-check.txt")
@@ -90,8 +93,7 @@ func callTools(ctx context.Context, p parent) error {
 		return err
 	}
 	call("upload_file", map[string]any{"work_dir": *work, "path": "upload-check.txt", "channel": p.Channel, "thread_ts": p.TS, "title": "upload_file check"})
-	// A protected place is refused on the real file system too.
-	home, _ := os.UserHomeDir()
-	call("upload_file", map[string]any{"work_dir": filepath.Join(home, ".config", "slack-bot-mcp"), "path": "config.toml", "channel": p.Channel})
+	// The refusals of protected places are left to the unit tests: a real
+	// settings file is never named here, so a failure could not send it.
 	return nil
 }

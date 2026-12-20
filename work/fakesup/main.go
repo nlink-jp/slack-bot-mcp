@@ -40,12 +40,14 @@ import (
 )
 
 var (
-	profile = flag.String("profile", "dev", "the profile")
-	work    = flag.String("work", "", "the directory kept between runs (absolute)")
-	post    = flag.Bool("post", false, "post a new parent")
-	cleanup = flag.Bool("cleanup", false, "delete the parent and stop")
-	useTools = flag.Bool("tools", false, "call search_slack, search_joined and upload_file through mcp, and stop")
-	bin     = flag.String("bin", "dist/slack-bot-mcp", "the watch's binary")
+	profile     = flag.String("profile", "dev", "the profile")
+	work        = flag.String("work", "", "the directory kept between runs (absolute)")
+	post        = flag.Bool("post", false, "post a new parent")
+	cleanup     = flag.Bool("cleanup", false, "delete the parent and stop")
+	useTools    = flag.Bool("tools", false, "call search_slack, search_joined and upload_file through mcp, and stop")
+	searchQuery = flag.String("query", "slack-bot-mcp", "search_slack's query under -tools")
+	searchOnly  = flag.Bool("search-only", false, "under -tools, call search_slack only")
+	bin         = flag.String("bin", "dist/slack-bot-mcp", "the watch's binary")
 )
 
 type parent struct {
