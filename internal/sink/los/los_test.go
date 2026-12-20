@@ -196,10 +196,20 @@ func TestFullQueue(t *testing.T) {
 		t.Fatalf("a third: %v", err)
 	}
 	waited := make(chan error, 1)
-	go func() { waited <- s.OfferWait(context.Background(), reply("1797744425.000004", "d")) }()
+	go func() {
+		for {
+			room := s.Room()
+			err := s.Offer(reply("1797744425.000004", "d"))
+			if !errors.Is(err, state.ErrQueueFull) {
+				waited <- err
+				return
+			}
+			<-room
+		}
+	}()
 	select {
 	case err := <-waited:
-		t.Fatalf("OfferWait returned at once: %v", err)
+		t.Fatalf("the offer went in at once: %v", err)
 	case <-time.After(100 * time.Millisecond):
 	}
 	sv.next()

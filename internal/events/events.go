@@ -5,6 +5,7 @@ package events
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -171,7 +172,7 @@ type Result struct {
 	// At is when it happened, for the range catchup must read if it is not
 	// kept: event_time, else now.
 	At time.Time
-	// Notice, when Ok.
+	// Notice, when Ok; when Candidate, the notice it would be.
 	Notice Notice
 	Ok     bool
 	// Duplicate: the event ID was seen before.
@@ -214,7 +215,7 @@ func (s *Sorter) Sort(raw json.RawMessage, now time.Time) Result {
 		}
 		r.Notice, r.Ok = s.Bot.ReplyOf(m, "", s.Watched)
 		if !r.Ok {
-			_, r.Candidate = s.Bot.ReplyOf(m, "", func(Post) bool { return true })
+			r.Notice, r.Candidate = s.Bot.ReplyOf(m, "", func(Post) bool { return true })
 		}
 	case "reaction_added":
 		var e reactionEvent
@@ -224,7 +225,7 @@ func (s *Sorter) Sort(raw json.RawMessage, now time.Time) Result {
 		}
 		r.Notice, r.Ok = s.reaction(e, s.Watched)
 		if !r.Ok {
-			_, r.Candidate = s.reaction(e, func(Post) bool { return true })
+			r.Notice, r.Candidate = s.reaction(e, func(Post) bool { return true })
 		}
 	}
 	return r
@@ -243,6 +244,18 @@ func (s *Sorter) reaction(e reactionEvent, watched func(Post) bool) (Notice, boo
 		n.EventTS = e.EventTS
 	}
 	return n, true
+}
+
+// ErrDropped: a sink could not send a notice in its form and dropped it,
+// having logged why; the notice counts as handled.
+var ErrDropped = errors.New("the notice cannot be sent and was dropped")
+
+// Post is the watched post a notice belongs to.
+func (n Notice) Post() Post {
+	if n.Kind == Reaction {
+		return Post{n.Channel, n.ItemTS}
+	}
+	return Post{n.Channel, n.ThreadTS}
 }
 
 // Seen marks an event ID as handled.

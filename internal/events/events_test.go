@@ -52,7 +52,7 @@ func TestSort(t *testing.T) {
 	} {
 		s := NewSorter(bot, watchedParent)
 		r := s.Sort(payload("Ev1", c.event), time.Now())
-		if r.Ok != c.ok || r.Notice.Kind != c.kind || r.Candidate != c.candidate {
+		if r.Ok != c.ok || (r.Ok && r.Notice.Kind != c.kind) || r.Candidate != c.candidate || (r.Candidate && r.Notice.Kind == "") {
 			t.Errorf("%s: %+v", name, r)
 		}
 		if r.At != time.Unix(1797744425, 0).UTC() {

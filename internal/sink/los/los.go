@@ -49,7 +49,7 @@ const (
 
 // ErrSkipped: the notice cannot be sent (a reaction name too long); it is
 // logged and counts as handled.
-var ErrSkipped = errors.New("the notice cannot be sent and was dropped")
+var ErrSkipped = events.ErrDropped
 
 // Options are the sink's.
 type Options struct {
@@ -159,22 +159,12 @@ func (s *Sink) Offer(n events.Notice) error {
 	return s.add(n)
 }
 
-// OfferWait queues a notice, waiting for room (catchup's notices).
-func (s *Sink) OfferWait(ctx context.Context, n events.Notice) error {
-	for {
-		s.mu.Lock()
-		err := s.add(n)
-		space := s.space
-		s.mu.Unlock()
-		if !errors.Is(err, state.ErrQueueFull) {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-space:
-		}
-	}
+// Room is closed when an entry next leaves the queue. Take it before an
+// Offer that may find the queue full, then wait on it.
+func (s *Sink) Room() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.space
 }
 
 func (s *Sink) add(n events.Notice) error {
