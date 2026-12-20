@@ -1,0 +1,20 @@
+{
+  "_metadata": { "major_version": 2, "minor_version": 1 },
+  "display_information": {
+    "name": "sbm-probe-output",
+    "description": "slack-bot-mcp measurement: output app (posts only)"
+  },
+  "features": {
+    "bot_user": { "display_name": "sbm-probe-output", "always_online": false }
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": ["chat:write", "reactions:write", "files:write"]
+    }
+  },
+  "settings": {
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": false,
+    "token_rotation_enabled": false
+  }
+}
