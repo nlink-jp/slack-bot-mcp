@@ -1,6 +1,6 @@
 # アーキテクチャ：slack-bot-mcp
 
-> Status: Draft（2026-12-20）
+> Status: Approved（2026-12-20）
 > 要件：[RFP](slack-bot-mcp-rfp.ja.md)（2026-12-20 承認、改訂後に再承認）
 > 根拠の実測：[実測の記録](work/2026-12-20-slack-measurements.ja.md)
 

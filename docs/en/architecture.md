@@ -1,6 +1,6 @@
 # Architecture: slack-bot-mcp
 
-> Status: Draft (2026-12-20)
+> Status: Approved (2026-12-20)
 > Requirements: [RFP](slack-bot-mcp-rfp.md) (approved 2026-12-20, approved again after revision)
 > Measurements relied on: [measurement record](work/2026-12-20-slack-measurements.md)
 

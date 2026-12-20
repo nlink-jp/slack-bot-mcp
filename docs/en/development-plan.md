@@ -1,6 +1,6 @@
 # Development plan: slack-bot-mcp
 
-> Status: Draft (2026-12-20)
+> Status: Approved (2026-12-20)
 > Requirements: [RFP](slack-bot-mcp-rfp.md)  Design: [architecture](architecture.md), [detailed design](design.md)
 
 Each phase gives what is built and its completion criteria. Implementation follows the detailed design. A finding that asks for behaviour outside the design goes to the user as a design change, and the code does not change until it is approved (ADR-029). This plan has no phase for work outside this product's repository (what los must decide was handed to the user as issue drafts).
