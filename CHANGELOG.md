@@ -17,9 +17,10 @@ All notable changes to this project are documented here. The format follows
   `search_slack`, `list_channels`, `get_user`, `upload_file` and
   `get_usage`, each shown only when the bot token has its permission.
   Results are bounded (4,000 characters a message text, 300 other strings,
-  256 KiB a result). `post_message` refuses a `thread_ts` that names no
-  message in the channel. `search_joined` stops at 40 calls or 5,000
-  messages and names what it did not read; `search_slack` takes the
+  256 KiB a result). `post_message` and `upload_file` refuse a `thread_ts`
+  that names no message in the channel. `search_joined` stops at 40 calls or
+  5,000 messages and names what it did not read, and the kinds of
+  conversation it may read but not list; `search_slack` takes the
   `action_token` of a mention or DM; `upload_file` refuses credential files,
   this server's settings and state, and links, and sends the file to
   `files.slack.com` without the token.
@@ -30,11 +31,16 @@ All notable changes to this project are documented here. The format follows
   after a restart or a dropped network (up to 7 days) along with the
   mentions and DMs in the bot's conversations, and sends `health`
   (`auth`, `unreachable`, `rate_limited`, `bad_response`, `split_delivery`).
+  When Socket Mode is turned off for the app (`link_disabled`), it checks
+  again every 10 minutes and reads back the time it was off.
 - `watch --format jsonl [--state-dir <path>]`: the same notices as JSON
-  Lines on standard output, for the bot's own posts of the last 7 days, with
+  Lines on standard output, for the bot's own posts it saw in the last 7
+  days, with
   `warning` lines for a split delivery and `gap` for a range not read back.
 - `doctor`: where the settings and tokens were read from, whether Slack
   accepts the bot token, the permissions missing from the manifest and the
   tools they hide.
+- `make e2e`: the test against real Slack (the tools, the jsonl watch, and
+  an 8-minute stop read back), with a user token for the person's side.
 - `doctor --socket`: opens one Socket Mode connection with the connection
   token and prints how many connections Slack counts for the app.
