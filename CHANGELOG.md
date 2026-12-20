@@ -4,6 +4,34 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `list_members`: the members of a channel or DM the bot is in, 30 a page,
+  with their names in `get_user`'s shape. Deleted people and bots (unless
+  `include_bots`) are left out and counted in `omitted`; `ids_only` returns
+  only IDs. A conversation the bot is not in is refused, since Slack answers
+  for any public channel.
+- `search_joined` searches thread replies too (in threads whose parent is
+  within the range), narrows by who posted with `user`, and takes
+  `max_seconds` (10–600, 50). `incomplete` lists the threads as well as the
+  channels not read to the end, 50 of each with totals, whenever anything
+  was left unread.
+- `get_user` returns `deleted`.
+
+### Changed
+
+- `search_joined`'s bounds are 200 calls, 20,000 messages and `max_seconds`
+  (were 40 calls and 5,000 messages); `query` is no longer required when
+  `user` is given.
+- The server spaces its Slack calls: reading history and threads at most 40
+  a minute across all tools (30 for `search_joined`), looking people up at
+  most 80 a minute. A call whose wait would pass its deadline, or whose 429
+  wait would, returns `rate_limited` at once.
+- `get_user` reads names from the profile (the top-level full name is empty
+  for deleted people) and reports Slackbot as a bot.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added

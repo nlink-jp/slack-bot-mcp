@@ -85,14 +85,19 @@ To pass the bot token through the environment instead, use `"args": ["mcp", "--b
 | `add_reaction` | `reactions:write` | React with an emoji name; one already there is not an error. |
 | `read_channel` | `channels:history`, `groups:history` or `im:history` | A channel's messages, newest first, without thread replies. |
 | `read_thread` | the same | A thread, oldest first; `message_ts` reads one long text 16,000 characters at a time. |
-| `search_joined` | a `…:history` and a `…:read` permission | Find a text (case ignored) in the channels and DMs the bot is in, over the last 1–30 days (7), newest first. Thread replies are not searched. It stops at 40 calls to Slack or 5,000 messages and says which channels it did not read to the end (`incomplete`). |
+| `search_joined` | a `…:history` and a `…:read` permission | Find messages by a text (case ignored), by who posted (`user`), or both, in the channels and DMs the bot is in, over the last 1–30 days (7), newest first. Thread replies are searched too, in threads whose parent is within the range. It stops at 200 calls to Slack, 20,000 messages or `max_seconds` (10–600, 50) and lists the channels and threads it did not read to the end (`incomplete`). At 30 calls a minute, the default 50 seconds reads at most 30 calls. |
 | `search_slack` | `search:read.public` | Slack's own search of the workspace, with the `action_token` that came with a mention or DM (the watch gives it). It works for about 20–30 minutes after that message, and finds what that person may see in public channels. |
 | `list_channels` | `channels:read`, `groups:read` or `im:read` | The channels and DMs the bot is in. |
-| `get_user` | `users:read` | A person or bot by user ID. |
+| `get_user` | `users:read` | A person or bot by user ID: user name, full name, display name, whether it is a bot, whether the account was deleted, time zone. |
+| `list_members` | `channels:read`, `groups:read` or `im:read`, and `users:read` | The members of a channel or DM the bot is in, 30 a page, with their names; deleted people and bots (unless `include_bots`) are left out and counted. `ids_only` returns only IDs. A conversation the bot is not in is refused. |
 | `upload_file` | `files:write` | Send a file (at most 50 MiB) from the agent's work directory to a channel, or into a thread. Files in credential locations, in this server's settings and state directories, and links are refused. |
 | `get_usage` | none | The full reference and the error table. |
 
-A message's text is cut at 4,000 characters (`text_truncated`), other strings written by others at 300 (`truncated_fields`), and a result at 256 KiB (`omitted`). What the tools read was written by other people: the server tells the agent to treat it as data.
+A message's text is cut at 4,000 characters (`text_truncated`), other strings written by others at 300 (`truncated_fields`), and a result at 256 KiB (`omitted`). What the tools read was written by other people: the server tells the agent to treat it as data. Display names are chosen by each person and can be shared or taken: the tools tell the agent to decide who someone is by user ID.
+
+Calls to Slack are spaced for the whole server: reading history and threads at most 40 a minute across all tools, of which `search_joined` uses at most 30 so that the others can still reply while it runs, and looking people up at most 80 a minute. A call that would have to wait past its deadline returns `rate_limited` instead (`search_joined` stops with `time_cap` and returns what it found).
+
+These rates are those of an app created from the manifest in your own workspace. Since 29 May 2025 Slack limits an app installed outside its own organization and not in the Slack Marketplace to 1 history or thread read a minute, of at most 15 messages; slack-bot-mcp is not meant to be used that way.
 
 `upload_file` takes `work_dir`, the absolute path of the agent's working directory (a runtime may name it instead), and `path` inside it. The file goes to Slack's upload host (`files.slack.com`) without the token, and a redirect is not followed.
 
