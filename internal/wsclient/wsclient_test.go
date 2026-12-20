@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -15,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nlink-jp/slack-bot-mcp/internal/wsclient/wstest"
 )
 
 // The examples of RFC 6455 §1.3 and §5.7.
@@ -510,4 +514,47 @@ func TestNoSendAfterClose(t *testing.T) {
 		t.Errorf("Send after Close: %v", err)
 	}
 	close(release)
+}
+
+// The connection is TLS 1.3 only (design §5.1): a server that speaks at most
+// TLS 1.2 is refused, even when the caller's configuration would allow it.
+func TestTLSVersion(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		max    uint16
+		wantOK bool
+	}{{"1.2", tls.VersionTLS12, false}, {"1.3", tls.VersionTLS13, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				p, err := wstest.Upgrade(w, r)
+				if err != nil {
+					return
+				}
+				defer p.Close()
+				p.Serve(func(string) {})
+			}))
+			srv.TLS = &tls.Config{MaxVersion: c.max}
+			srv.StartTLS()
+			t.Cleanup(srv.Close)
+			pool := x509.NewCertPool()
+			pool.AddCert(srv.Certificate())
+			base := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS10}
+			url := "wss" + strings.TrimPrefix(srv.URL, "https") + "/link/?ticket=t"
+			conn, err := Dial(context.Background(), url, Options{TLS: base})
+			if c.wantOK {
+				if err != nil {
+					t.Fatalf("Dial: %v", err)
+				}
+				conn.end(ErrClosed)
+				return
+			}
+			if err == nil {
+				conn.end(ErrClosed)
+				t.Fatal("a TLS 1.2 server was accepted")
+			}
+			if !strings.Contains(err.Error(), "TLS with") {
+				t.Errorf("error %v, want a TLS failure", err)
+			}
+		})
+	}
 }

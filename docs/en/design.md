@@ -1,6 +1,6 @@
 # Detailed design: slack-bot-mcp
 
-> Status: Approved (2026-12-20, including the same day's revision for los's `split_delivery`, the check of `post_message`'s `thread_ts` that followed Phase 2a's measurement, and the Phase 2b revision taking sleep out of the premises)
+> Status: Approved (2026-12-20, including the same day's revision for los's `split_delivery`, the check of `post_message`'s `thread_ts` that followed Phase 2a's measurement, and the Phase 2b revisions taking sleep out of the premises and requiring TLS 1.3 for the connection)
 > Components and the reasons for decisions: [architecture](architecture.md)
 
 Per component: inputs, outputs, procedure, bounds, handling of errors and hostile input, and tests. What decides a test's expected result is never taken from the implementation, but from the RFCs, Slack's documentation, the measurement record and the los contract.
@@ -307,7 +307,7 @@ A file that cannot be read or has the wrong shape is set aside with `.broken-<ti
 ### 5.1 Connecting
 
 1. `apps.connections.open` (connection token) gives a `wss://…` URL. Refuse unless it is `wss` and the host is `slack.com` or `*.slack.com` (except in a test build).
-2. TCP (15-second deadline) → TLS (`crypto/tls`, server name checked, TLS 1.2 or later) → handshake: `GET <path>?<query>`, `Host`, `Upgrade: websocket`, `Connection: Upgrade`, `Sec-WebSocket-Key` (base64 of 16 random bytes), `Sec-WebSocket-Version: 13`. The response must be `101` with `Upgrade` and `Connection` checked, and `Sec-WebSocket-Accept` equal to `base64(SHA-1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))`. No extension or subprotocol is offered; one in the response is refused.
+2. TCP (15-second deadline) → TLS (`crypto/tls`, server name checked, TLS 1.3 only; Slack's endpoints `wss-primary`, `wss-backup` and `slack.com` all speak 1.3, as checked in Phase 2b) → handshake: `GET <path>?<query>`, `Host`, `Upgrade: websocket`, `Connection: Upgrade`, `Sec-WebSocket-Key` (base64 of 16 random bytes), `Sec-WebSocket-Version: 13`. The response must be `101` with `Upgrade` and `Connection` checked, and `Sec-WebSocket-Accept` equal to `base64(SHA-1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))`. No extension or subprotocol is offered; one in the response is refused.
 3. Wait up to 15 seconds for the `hello` greeting. Pass `num_connections` to the judgement of §5.6.
 
 ### 5.2 Frames (RFC 6455 §5)

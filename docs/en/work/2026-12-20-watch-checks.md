@@ -62,6 +62,18 @@ With the first watch running, a second watch was started on another state direct
 
 The first watch noticed nothing, since the second connected after its `hello` (a `hello` comes only when a connection opens). This is the limit stated in detailed design §5.6.
 
-## 5. Differences from the design
+## 5. Connecting over TLS 1.3 only
+
+Before making the connection TLS 1.3 only, a TLS handshake alone was made with each of Slack's three endpoints, allowing TLS 1.3 only.
+
+| Endpoint | Result |
+|---|---|
+| `wss-primary.slack.com` | Connected over TLS 1.3 |
+| `wss-backup.slack.com` | Connected over TLS 1.3 |
+| `slack.com` | Connected over TLS 1.3 |
+
+By the user's decision, detailed design §5.1 now says "TLS 1.3 only". The changed watch connected to real Slack under the fake supervisor and received `hello`.
+
+## 6. Differences from the design
 
 None.

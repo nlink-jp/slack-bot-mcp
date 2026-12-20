@@ -28,7 +28,7 @@ type Options struct {
 	// Dialer opens the TCP connection; the default waits HandshakeTimeout.
 	Dialer func(ctx context.Context, network, addr string) (net.Conn, error)
 	// TLS is the base TLS configuration (tests add their root); the server
-	// name is always the URL's host and the version at least TLS 1.2.
+	// name is always the URL's host and the version always TLS 1.3.
 	TLS *tls.Config
 
 	HandshakeTimeout time.Duration // TCP, TLS and the upgrade: 15 s
@@ -153,9 +153,7 @@ func Dial(ctx context.Context, rawURL string, o Options) (*Conn, error) {
 			cfg = o.TLS.Clone()
 		}
 		cfg.ServerName = host
-		if cfg.MinVersion < tls.VersionTLS12 {
-			cfg.MinVersion = tls.VersionTLS12
-		}
+		cfg.MinVersion = tls.VersionTLS13
 		tc := tls.Client(nc, cfg)
 		if err := tc.HandshakeContext(ctx); err != nil {
 			nc.Close()
