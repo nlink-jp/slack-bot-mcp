@@ -4,10 +4,10 @@
 
 Slack for an AI agent, as its own bot.
 
-- **MCP server** (`slack-bot-mcp mcp`): post, reply, edit, delete, react, read, and look up channels and people.
-- **Watch** (`slack-bot-mcp watch`): receives replies and reactions to the bot's posts as a los connector. Mentions of and DMs to the bot, and a JSON-lines form, are in development.
+- **MCP server** (`slack-bot-mcp mcp`): post, reply, edit, delete, react, read, search, send files, and look up channels and people.
+- **Watch** (`slack-bot-mcp watch`): receives replies and reactions to the bot's posts, mentions of the bot and DMs to it, as a los connector or as JSON Lines.
 
-> In development (Phase 2b done: the watch core). Requirements: [RFP](docs/en/slack-bot-mcp-rfp.md); design: [architecture](docs/en/architecture.md), [detailed design](docs/en/design.md), [development plan](docs/en/development-plan.md).
+Requirements: [RFP](docs/en/slack-bot-mcp-rfp.md); design: [architecture](docs/en/architecture.md), [detailed design](docs/en/design.md), [development plan](docs/en/development-plan.md).
 
 ## Set up a Slack app
 
@@ -58,6 +58,21 @@ Register the command `slack-bot-mcp mcp --profile <name>` (stdio) with the MCP c
 claude mcp add slack-bot -- /path/to/slack-bot-mcp mcp --profile <name>
 ```
 
+For nagent, and other clients that read Claude Code's `.mcp.json` format (`~/.config/nagent/mcp.json` or the project's `.mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "slack-bot": {
+      "command": "/path/to/slack-bot-mcp",
+      "args": ["mcp", "--profile", "<name>"]
+    }
+  }
+}
+```
+
+To pass the bot token through the environment instead, use `"args": ["mcp", "--bot-token-env", "SLACK_BOT_TOKEN"]` with `"env": {"SLACK_BOT_TOKEN": "${SLACK_BOT_TOKEN}"}`. `mcp` needs only the bot token.
+
 `mcp` checks the bot token with Slack before it starts; if Slack refuses it, it ends with a message on standard error that says to run `doctor`.
 
 | Tool | Permission | What it does |
@@ -79,18 +94,67 @@ A message's text is cut at 4,000 characters (`text_truncated`), other strings wr
 
 `upload_file` takes `work_dir`, the absolute path of the agent's working directory (a runtime may name it instead), and `path` inside it. The file goes to Slack's upload host (`files.slack.com`) without the token, and a redirect is not followed.
 
-## Use it as a los connector
+## Use it with los
 
-`watch --format los` is an input connector for los: it reports replies and reactions to the posts los names, mentions of the bot and DMs to it, in the los connector contract (los design §11.1). Register it in the worker's settings with `means` set to the means the bot posts through:
+los uses both halves: the MCP server as the hand the worker posts through (los design §11.2, §12), and the watch as the input connector that brings replies, reactions, mentions and DMs back (§11.1). Both are outside to los, so each is registered with its command's absolute path and SHA-256:
 
-```toml
-[[connectors]]
-name = "slack-watch"
-command = "/path/to/slack-bot-mcp watch --format los --means <means> --bot-token-env LOS_KEY_<bot key> --app-token-env LOS_KEY_<app key>"
-keys = ["<bot key>", "<app key>"]
-means = "<means>"
+```bash
+shasum -a 256 /path/to/slack-bot-mcp
 ```
 
+**The SHA-256 changes with every new version** (after `brew upgrade` too): los refuses to start a command whose hash differs, so register the new hash after updating.
+
+The keys go in `keys/<worker>/`; here `slack-bot` holds the bot token and `slack-app` the connection token. los passes a key to an MCP server as its name in upper case with `-` as `_` (`slack-bot` → `SLACK_BOT`), and to a connector as `LOS_KEY_` followed by the same (`LOS_KEY_SLACK_BOT`).
+
+The MCP server and the hands, in `config.toml`:
+
+```toml
+[servers.slack]
+command = "/path/to/slack-bot-mcp"
+args = ["mcp", "--bot-token-env", "SLACK_BOT"]
+sha256 = "<SHA-256>"
+keys = ["slack-bot"]
+
+[hands.slack-out]
+server = "slack"
+retention = "keep"
+[hands.slack-out.tools]
+post_message = { role = "output", target_arg = "channel", text_arg = "text", thread_arg = "thread_ts", result_id = "ts" }
+add_reaction = { role = "write", target_arg = "channel" }
+read_thread = "read"
+read_channel = "read"
+search_slack = "read"
+```
+
+Only the tools written are usable from the hand. Leave out `update_message`, `delete_message` and `upload_file` unless the worker should have them; each, if written, is `role = "write"` with `target_arg = "channel"`.
+
+The means and the watch, in `workers/<worker>.toml`:
+
+```toml
+[means.slack]
+output_hand = "slack-out"
+capabilities = ["reply"]
+supervisor_identities = ["<your Slack user ID>"]
+self_identities = ["<the bot's user ID>"]
+
+[[connectors]]
+name = "slack-watch"
+command = "/path/to/slack-bot-mcp watch --format los --means slack --bot-token-env LOS_KEY_SLACK_BOT --app-token-env LOS_KEY_SLACK_APP"
+sha256 = "<SHA-256>"
+keys = ["slack-bot", "slack-app"]
+means = "slack"
+[connectors.kinds."slack.mention"]
+fields = { author = { type = "id" }, channel = { type = "id" }, external_id = { type = "id" }, thread_ts = { type = "id" }, action_token = { type = "id" } }
+[connectors.kinds."slack.dm"]
+fields = { author = { type = "id" }, channel = { type = "id" }, external_id = { type = "id" }, thread_ts = { type = "id" }, action_token = { type = "id" } }
+```
+
+- los declares `<means>.reply` and `<means>.reaction` itself for a connector that names the means; `<means>.mention` and `<means>.dm` are declared in the registration, as above. Leave them out to have los refuse mentions and DMs.
+- The bot's user ID is shown by `slack-bot-mcp doctor`.
+
+### The watch as a los connector
+
+- The watch speaks the los connector contract (los design §11.1).
 - `--means` is the means's name (lowercase letters, digits, `_` and `-`, at most 64; default `slack`). The kinds are `<means>.reply`, `<means>.reaction`, `<means>.mention` and `<means>.dm`; los takes them only from a connector whose registration names that means. **Without `means`, los never says which posts to watch, and no reply or reaction is reported** (mentions and DMs still are).
 - A mention or DM carries the `action_token` Slack gave with it, when it did, for `search_slack`. One read back after a gap has none: Slack's history does not keep it. A reply inside a thread the bot watches is reported as a reply, not a mention.
 - Both tokens are needed: the connection token opens the Socket Mode connection, and the bot token reads back what a gap missed. The watch never writes to Slack.
@@ -126,6 +190,7 @@ slack-bot-mcp watch --format jsonl --profile <name> [--state-dir <path>]
 ```bash
 make build   # dist/slack-bot-mcp
 make check   # vet, tests, build
+make e2e     # against real Slack, about 12 minutes; the environment it needs is in e2e/e2e_test.go
 ```
 
 ## License

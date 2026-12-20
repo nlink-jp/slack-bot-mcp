@@ -23,6 +23,7 @@ make build    # → dist/slack-bot-mcp (signed on macOS); never `go build`
 make test     # fake Slack over httptest; no tokens
 make check    # vet + test + build
 make vuln     # govulncheck per release platform
+make e2e      # real Slack, ~12 min (8-min gap test); needs SLACK_BOT_MCP_E2E_* (e2e/e2e_test.go), fails without them
 go test -tags measure -count=1 -v ./work/measure -args -profile <name>   # real Slack; posts and deletes in the bot's first private channel
 go run -tags measure ./work/fakesup -profile <name> -work <abs dir> -post # real Slack; a fake los supervisor running dist/slack-bot-mcp watch
 ```
