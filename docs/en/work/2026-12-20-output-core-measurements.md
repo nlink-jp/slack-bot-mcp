@@ -70,6 +70,8 @@ After `reactions:write` was removed in the app's settings and the app reinstalle
 
 After the token was revoked, the app installed again and the new token saved, `doctor` listed `reactions:write` as missing and `add_reaction` was gone from the MCP tool list; calling it answered `unknown tool` (RFP success criterion 2). Revoking took the bot out of the private channel, so it has to be invited again after installing.
 
+Putting the permission back (adding `reactions:write` and reinstalling) needed no revoking: the same token gained it, and `add_reaction` came back without saving the token again.
+
 So to hide tools by removing a permission, the token must be revoked after the removal, the app installed again, and the new bot token saved again. The README's steps now say so.
 
 ## Where it fits the design
