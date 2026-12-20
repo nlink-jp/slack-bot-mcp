@@ -34,7 +34,7 @@ const usage = `usage:
   slack-bot-mcp watch   [--profile <name>] [--bot-token-env <name>] [--app-token-env <name>]
                         --format los|jsonl [--means <name>] [--state-dir <path>]
   slack-bot-mcp profile add <name> | list | remove <name>
-  slack-bot-mcp doctor  [--profile <name>] [--bot-token-env <name>] [--app-token-env <name>]
+  slack-bot-mcp doctor  [--profile <name>] [--bot-token-env <name>] [--app-token-env <name>] [--socket]
   slack-bot-mcp --version
 `
 

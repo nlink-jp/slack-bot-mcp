@@ -12,6 +12,7 @@ import (
 	"github.com/nlink-jp/slack-bot-mcp/internal/config"
 	"github.com/nlink-jp/slack-bot-mcp/internal/manifest"
 	"github.com/nlink-jp/slack-bot-mcp/internal/slackapi"
+	"github.com/nlink-jp/slack-bot-mcp/internal/socketmode"
 	"github.com/nlink-jp/slack-bot-mcp/internal/tools"
 )
 
@@ -21,6 +22,7 @@ func runDoctor(args []string, s streams, env config.Env) (bool, error) {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	var tf tokenFlags
 	tf.add(fs, true)
+	socket := fs.Bool("socket", false, "also open one Socket Mode connection with the connection token")
 	rest, err := parseFlags(fs, args)
 	if err != nil {
 		return false, err
@@ -32,24 +34,36 @@ func runDoctor(args []string, s streams, env config.Env) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return doctor(context.Background(), env, req, slackapi.Options{}, s.out), nil
+	var probe prober
+	if *socket {
+		probe = func(ctx context.Context, app string) (int, error) {
+			return socketmode.Probe(ctx, socketmode.Options{App: slackapi.NewReader(app, slackapi.Options{})})
+		}
+	}
+	return doctor(context.Background(), env, req, slackapi.Options{}, probe, s.out), nil
 }
+
+// prober opens one Socket Mode connection with the connection token and
+// returns Slack's num_connections (socketmode.Probe).
+type prober func(ctx context.Context, app string) (int, error)
 
 // toolScopes says which permission shows which tool (design §3.2), for the
 // line about what a missing permission hides.
 var toolScopes = map[string][]string{
-	"chat:write":       {"post_message", "update_message", "delete_message"},
-	"reactions:write":  {"add_reaction"},
-	"channels:history": {"read_channel and read_thread for public channels"},
-	"groups:history":   {"read_channel and read_thread for private channels"},
-	"im:history":       {"read_channel and read_thread for DMs"},
-	"channels:read":    {"list_channels for public channels"},
-	"groups:read":      {"list_channels for private channels"},
-	"im:read":          {"list_channels for DMs"},
-	"users:read":       {"get_user"},
+	"chat:write":         {"post_message", "update_message", "delete_message"},
+	"reactions:write":    {"add_reaction"},
+	"channels:history":   {"read_channel, read_thread and search_joined for public channels", "the watch's mentions in public channels"},
+	"groups:history":     {"read_channel, read_thread and search_joined for private channels", "the watch's mentions in private channels"},
+	"im:history":         {"read_channel, read_thread and search_joined for DMs", "the watch's DMs"},
+	"channels:read":      {"list_channels for public channels"},
+	"groups:read":        {"list_channels for private channels"},
+	"im:read":            {"list_channels for DMs"},
+	"users:read":         {"get_user"},
+	"files:write":        {"upload_file"},
+	"search:read.public": {"search_slack"},
 }
 
-func doctor(ctx context.Context, env config.Env, req config.Request, opts slackapi.Options, out io.Writer) bool {
+func doctor(ctx context.Context, env config.Env, req config.Request, opts slackapi.Options, probe prober, out io.Writer) bool {
 	good := true
 	say := func(ok bool, format string, args ...any) {
 		mark := "ok  "
@@ -78,7 +92,7 @@ func doctor(ctx context.Context, env config.Env, req config.Request, opts slacka
 	}
 	say(true, "bot token from %s", tok.BotFrom)
 	if tok.App != "" {
-		say(true, "connection token from %s (checked with --socket, a later version)", tok.AppFrom)
+		say(true, "connection token from %s", tok.AppFrom)
 	} else {
 		fmt.Fprintln(out, "     no connection token: the watch cannot run with these flags; mcp does not need it")
 	}
@@ -122,6 +136,28 @@ func doctor(ctx context.Context, env config.Env, req config.Request, opts slacka
 
 	// 4. The tools that would be shown.
 	fmt.Fprintf(out, "     tools shown: %s\n", strings.Join(tools.Names(who.Scopes), ", "))
+
+	// 5. One Socket Mode connection, only with --socket: while it is open,
+	// the app's events may be split with it.
+	if probe != nil && tok.App == "" {
+		say(false, "--socket needs the connection token (app_token in the profile, or --app-token-env)")
+	} else if probe != nil {
+		switch n, err := probe(ctx, tok.App); {
+		case err != nil:
+			say(false, "cannot open a Socket Mode connection with the connection token: %v", err)
+			var se *slackapi.Error
+			if errors.As(err, &se) && se.Kind == slackapi.KindAuth {
+				fmt.Fprintln(out, "     copy the App-Level Token (connections:write) again from the app's Basic Information page")
+			}
+		case n >= 2:
+			say(true, "Socket Mode connects; Slack counts %d connections for the app", n)
+			fmt.Fprintln(out, "     other connections are counted: a running watch, or a connection closed moments ago. With a watch running, events are split between connections")
+		case n < 0:
+			say(true, "Socket Mode connects; Slack did not say how many connections it counts")
+		default:
+			say(true, "Socket Mode connects; Slack counts 1 connection for the app (this one)")
+		}
+	}
 
 	// 6. The limit of reading again (architecture §5.4).
 	fmt.Fprintln(out, "     note: after a long gap, the watch cannot recover mentions inside threads that began before the gap")

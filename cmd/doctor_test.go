@@ -44,7 +44,7 @@ func TestDoctorGood(t *testing.T) {
 	env := withProfile(t)
 	opts := fakeAuth(t, "chat:write,channels:history,users:read", authOK)
 	var out bytes.Buffer
-	ok := doctor(context.Background(), env, config.Request{}, opts, &out)
+	ok := doctor(context.Background(), env, config.Request{}, opts, nil, &out)
 	s := out.String()
 	if !ok {
 		t.Fatalf("doctor failed:\n%s", s)
@@ -54,8 +54,8 @@ func TestDoctorGood(t *testing.T) {
 		"bot token from profile dev in",
 		"workspace Test Team, bot user testbot (U0TEST01), bot B0TEST01",
 		"reactions:write — without it: add_reaction",
-		"files:write\n",
 		"tools shown: post_message, update_message, delete_message, read_channel, read_thread, get_user, get_usage",
+		"files:write — without it: upload_file",
 		"cannot recover mentions inside threads",
 	} {
 		if !strings.Contains(s, want) {
@@ -70,25 +70,25 @@ func TestDoctorGood(t *testing.T) {
 func TestDoctorFailures(t *testing.T) {
 	env := withProfile(t)
 	var out bytes.Buffer
-	if doctor(context.Background(), env, config.Request{}, fakeAuth(t, "", `{"ok":false,"error":"invalid_auth"}`), &out) {
+	if doctor(context.Background(), env, config.Request{}, fakeAuth(t, "", `{"ok":false,"error":"invalid_auth"}`), nil, &out) {
 		t.Fatal("a refused token passed")
 	}
 	if !strings.Contains(out.String(), "copy the Bot User OAuth Token again") {
 		t.Errorf("no advice:\n%s", out.String())
 	}
 	out.Reset()
-	if doctor(context.Background(), env, config.Request{}, fakeAuth(t, "", authOK), &out) {
+	if doctor(context.Background(), env, config.Request{}, fakeAuth(t, "", authOK), nil, &out) {
 		t.Fatal("no permission header passed")
 	}
 	out.Reset()
-	if doctor(context.Background(), testEnv(t), config.Request{}, fakeAuth(t, "", authOK), &out) || !strings.Contains(out.String(), "no token") {
+	if doctor(context.Background(), testEnv(t), config.Request{}, fakeAuth(t, "", authOK), nil, &out) || !strings.Contains(out.String(), "no token") {
 		t.Errorf("no settings file:\n%s", out.String())
 	}
 	// A settings file others can read fails before anything is sent.
 	path := filepath.Join(env.Home, ".config", "slack-bot-mcp", "config.toml")
 	os.Chmod(path, 0o644)
 	out.Reset()
-	if doctor(context.Background(), env, config.Request{}, fakeAuth(t, "", authOK), &out) || !strings.Contains(out.String(), "chmod 600") {
+	if doctor(context.Background(), env, config.Request{}, fakeAuth(t, "", authOK), nil, &out) || !strings.Contains(out.String(), "chmod 600") {
 		t.Errorf("mode 644:\n%s", out.String())
 	}
 }
@@ -114,5 +114,55 @@ func TestMCPChecksTheTokenFirst(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), testBot) {
 		t.Fatal("the error holds the token")
+	}
+}
+
+// doctor --socket: the count Slack gives, the note on other connections, a
+// refusal, and no connection token (design §1.5 step 5).
+func TestDoctorSocket(t *testing.T) {
+	env := withProfile(t)
+	for _, c := range []struct {
+		n    int
+		err  error
+		want string
+		ok   bool
+	}{
+		{1, nil, "Socket Mode connects; Slack counts 1 connection for the app (this one)", true},
+		{2, nil, "other connections are counted", true},
+		{-1, nil, "did not say how many", true},
+		{0, &slackapi.Error{Kind: slackapi.KindAuth}, "copy the App-Level Token", false},
+	} {
+		var out bytes.Buffer
+		var gotApp string
+		probe := func(_ context.Context, app string) (int, error) { gotApp = app; return c.n, c.err }
+		ok := doctor(context.Background(), env, config.Request{}, fakeAuth(t, "chat:write", authOK), probe, &out)
+		s := out.String()
+		if ok != c.ok || !strings.Contains(s, c.want) || gotApp != testApp {
+			t.Errorf("%d %v: ok %v app given %v\n%s", c.n, c.err, ok, gotApp == testApp, s)
+		}
+		if strings.Contains(s, testApp) || strings.Contains(s, testBot) {
+			t.Fatalf("doctor printed a token:\n%s", s)
+		}
+	}
+	// No connection token: nothing is opened.
+	only := testEnv(t)
+	only.Getenv = func(k string) string {
+		if k == "BOT" {
+			return testBot
+		}
+		return ""
+	}
+	var out bytes.Buffer
+	probed := false
+	probe := func(context.Context, string) (int, error) { probed = true; return 1, nil }
+	if doctor(context.Background(), only, config.Request{BotEnv: "BOT"}, fakeAuth(t, "chat:write", authOK), probe, &out) || probed || !strings.Contains(out.String(), "--socket needs the connection token") {
+		t.Errorf("probed %v:\n%s", probed, out.String())
+	}
+
+	// No probe without --socket.
+	out.Reset()
+	doctor(context.Background(), env, config.Request{}, fakeAuth(t, "chat:write", authOK), nil, &out)
+	if strings.Contains(out.String(), "Socket Mode") {
+		t.Errorf("probed without --socket:\n%s", out.String())
 	}
 }

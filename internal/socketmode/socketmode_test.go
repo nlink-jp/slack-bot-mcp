@@ -448,3 +448,50 @@ func TestSlackURL(t *testing.T) {
 }
 
 var _ = json.Marshal
+
+// doctor --socket: one connection, its hello's count, a closing handshake,
+// and no acknowledgement of an event that arrives (design §1.5 step 5).
+func TestProbe(t *testing.T) {
+	got := make(chan string, 4)
+	f := &fakeSlack{t: t, scripts: []func(*wstest.Peer){func(p *wstest.Peer) {
+		p.Text(`{"type":"hello","num_connections":2}`)
+		p.Text(envelope("E1"))
+		for {
+			fr, err := p.Read()
+			if err != nil {
+				return
+			}
+			if fr.Op == wstest.OpClose {
+				got <- "close"
+				p.Write(wstest.OpClose, fr.Payload)
+				return
+			}
+			got <- string(fr.Payload)
+		}
+	}}}
+	f.start()
+	o := Options{
+		App:      slackapi.NewReader("xapp-test-token-0000", slackapi.Options{BaseURL: f.srv.URL + "/"}),
+		AllowURL: func(u *url.URL) bool { return u.Scheme == "ws" },
+		Dial:     wsclient.Options{CloseWait: 300 * time.Millisecond},
+	}
+	n, err := Probe(context.Background(), o)
+	if err != nil || n != 2 {
+		t.Fatalf("Probe = %d, %v", n, err)
+	}
+	select {
+	case s := <-got:
+		if s != "close" {
+			t.Errorf("sent %q before closing", s)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("no Close was sent")
+	}
+
+	// A URL off Slack is not dialled.
+	f.scripts = nil
+	o.AllowURL = nil
+	if _, err := Probe(context.Background(), o); err != errBadURL {
+		t.Errorf("err %v", err)
+	}
+}

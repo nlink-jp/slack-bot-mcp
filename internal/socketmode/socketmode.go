@@ -277,22 +277,47 @@ func (c *Client) fault(reason string, on bool) {
 
 var errBadURL = errors.New("apps.connections.open gave a URL that is not wss on Slack")
 
-// dial opens a connection and waits for its hello.
-func (c *Client) dial(ctx context.Context) (*conn, int, error) {
+// connect asks for a connection URL and opens it.
+func (c *Client) connect(ctx context.Context, dial wsclient.Options) (*wsclient.Conn, error) {
 	resp, err := c.o.App.Call(ctx, slackapi.AppsConnectionsOpen, nil)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	var open struct {
 		URL string `json:"url"`
 	}
 	if err := resp.Decode(&open); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	u, err := url.Parse(open.URL)
 	if err != nil || !c.o.AllowURL(u) {
-		return nil, 0, errBadURL
+		return nil, errBadURL
 	}
+	return wsclient.Dial(ctx, open.URL, dial)
+}
+
+// Probe opens one connection, waits for its hello and closes it, for doctor
+// --socket (design §1.5 step 5). Nothing that arrives is acknowledged, so
+// Slack sends it again to another connection. It returns Slack's
+// num_connections, or -1 when hello did not say.
+func Probe(ctx context.Context, o Options) (int, error) {
+	c := &Client{o: o.withDefaults()}
+	ws, err := c.connect(ctx, c.o.Dial)
+	if err != nil {
+		return 0, err
+	}
+	n, err := c.hello(ws)
+	// Read what else arrives until the close ends, unanswered.
+	go func() {
+		for range ws.Messages() {
+		}
+	}()
+	ws.Close()
+	return n, err
+}
+
+// dial opens a connection and waits for its hello.
+func (c *Client) dial(ctx context.Context) (*conn, int, error) {
 	dial := c.o.Dial
 	frame := dial.OnFrame
 	dial.OnFrame = func() {
@@ -301,7 +326,7 @@ func (c *Client) dial(ctx context.Context) (*conn, int, error) {
 			frame()
 		}
 	}
-	ws, err := wsclient.Dial(ctx, open.URL, dial)
+	ws, err := c.connect(ctx, dial)
 	if err != nil {
 		return nil, 0, err
 	}
