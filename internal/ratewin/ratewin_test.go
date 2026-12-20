@@ -217,3 +217,39 @@ func TestGateWindows(t *testing.T) {
 		t.Fatalf("81st users.info: err %v wait %v", err, c.lastWait())
 	}
 }
+
+// First come, first served: each asker gets the earliest slot left when it
+// asks, so later askers never get an earlier slot, except one given back
+// (design §2.2).
+func TestSlotsInOrderOfAsking(t *testing.T) {
+	c := newClock()
+	w := NewWindow(2, time.Minute, nil, c.clock())
+	waitN(t, w, context.Background(), 2)
+	slotOf := func() time.Duration {
+		t.Helper()
+		if err := w.Wait(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return c.lastWait()
+	}
+	if a, b, d := slotOf(), slotOf(), slotOf(); a != time.Minute || b != time.Minute || d != 2*time.Minute {
+		t.Fatalf("slots %v %v %v, want 1m 1m 2m", a, b, d)
+	}
+	// One gives its slot back; the next asker takes it, and the one after
+	// that is behind everyone before.
+	c.mu.Lock()
+	c.cancel = true
+	c.mu.Unlock()
+	if err := w.Wait(context.Background()); err == nil {
+		t.Fatal("no error from a cancelled wait")
+	}
+	if got := c.lastWait(); got != 2*time.Minute {
+		t.Fatalf("the cancelled asker had %v", got)
+	}
+	c.mu.Lock()
+	c.cancel = false
+	c.mu.Unlock()
+	if e, f := slotOf(), slotOf(); e != 2*time.Minute || f != 3*time.Minute {
+		t.Fatalf("after a give-back: %v %v, want 2m 3m", e, f)
+	}
+}

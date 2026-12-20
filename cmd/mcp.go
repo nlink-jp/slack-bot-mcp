@@ -45,25 +45,40 @@ func runMCP(args []string, s streams, env config.Env) error {
 }
 
 func serveMCP(ctx context.Context, tok config.Tokens, opts slackapi.Options, protected []string, s streams) error {
+	logger := slog.New(slog.NewTextHandler(s.err, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	srv, err := newMCPServer(ctx, tok, opts, protected, logger)
+	if err != nil {
+		return err
+	}
+	return serve.Run(ctx, srv, serve.Options{Stdin: s.in, Stdout: s.out, Logger: logger})
+}
+
+// newGate gives the window every tool call of this process goes through
+// (design §2.2); a test replaces it to see the calls.
+var newGate = func() func(context.Context, string) error {
+	return ratewin.NewGate(ratewin.Clock{}).Wait
+}
+
+// newMCPServer checks the bot token and registers the tools, reading and
+// writing through one gate.
+func newMCPServer(ctx context.Context, tok config.Tokens, opts slackapi.Options, protected []string, logger *slog.Logger) (*mcptool.Server, error) {
 	if opts.Gate == nil {
-		// One window for every tool call of this process (design §2.2).
-		opts.Gate = ratewin.NewGate(ratewin.Clock{}).Wait
+		opts.Gate = newGate()
 	}
 	read := slackapi.NewReader(tok.Bot, opts)
 	who, err := authTest(ctx, read)
 	if err != nil {
-		return fmt.Errorf("checking the bot token from %s: %v; run `slack-bot-mcp doctor` with the same flags", tok.BotFrom, err)
+		return nil, fmt.Errorf("checking the bot token from %s: %v; run `slack-bot-mcp doctor` with the same flags", tok.BotFrom, err)
 	}
-	logger := slog.New(slog.NewTextHandler(s.err, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	srv, err := mcptool.New(mcptool.Info{Name: "slack-bot-mcp", Version: Version, Instructions: tools.Instructions},
 		mcptool.Options{Workers: workers, Logger: logger})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := tools.Register(srv, tools.Slack{Read: read, Write: writer.New(tok.Bot, opts), Protected: protected}, who.Scopes); err != nil {
-		return err
+		return nil, err
 	}
-	return serve.Run(ctx, srv, serve.Options{Stdin: s.in, Stdout: s.out, Logger: logger})
+	return srv, nil
 }
 
 // identity is what auth.test says about the token.
