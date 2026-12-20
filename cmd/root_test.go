@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nlink-jp/slack-bot-mcp/internal/config"
+	"github.com/nlink-jp/slack-bot-mcp/internal/term"
 )
 
 const (
@@ -100,6 +101,22 @@ func TestProfileAddListRemove(t *testing.T) {
 	if code, _, errs := run(t, env, testBot+"\n", "profile", "add", "news"); code != 1 || !strings.Contains(errs, "exists") {
 		t.Errorf("replacing without a terminal: %d %s", code, errs)
 	}
+	// At a terminal, replacing asks, and anything but y leaves it.
+	isTerminal = func(*os.File) bool { return true }
+	defer func() { isTerminal = term.IsTerminal }()
+	if code, _, errs := run(t, env, "n\n"+testApp+"\n", "profile", "add", "news"); code != 1 || !strings.Contains(errs, "Replace it? [y/N]") || !strings.Contains(errs, "left as it is") {
+		t.Errorf("declining: %d %s", code, errs)
+	}
+	if f, _ := config.Read(path); f.Profiles["news"].AppToken != testApp {
+		t.Error("declining changed the profile")
+	}
+	if code, _, errs := run(t, env, "y\n"+testBot+"\n\n", "profile", "add", "news"); code != 0 {
+		t.Errorf("confirming: %d %s", code, errs)
+	}
+	if f, _ := config.Read(path); f.Profiles["news"].AppToken != "" || f.Profiles["news"].BotToken != testBot {
+		t.Error("confirming did not replace the profile")
+	}
+	isTerminal = term.IsTerminal
 	// A wrong token is refused before anything is written.
 	if code, _, errs := run(t, env, testApp+"\n", "profile", "add", "bad"); code != 1 || !strings.Contains(errs, "not a bot token") {
 		t.Errorf("a connection token as the bot token: %d %s", code, errs)

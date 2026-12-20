@@ -74,13 +74,16 @@ func profileList(s streams, env config.Env) error {
 	return nil
 }
 
+// isTerminal is term.IsTerminal; a test answers for it.
+var isTerminal = term.IsTerminal
+
 func profileAdd(name string, s streams, env config.Env) error {
 	f, err := config.ForWriting(env)
 	if err != nil {
 		return err
 	}
 	in := bufio.NewReader(s.in)
-	interactive := term.IsTerminal(s.in)
+	interactive := isTerminal(s.in)
 	if _, ok := f.Profiles[name]; ok {
 		if !interactive {
 			return fmt.Errorf("profile %s exists in %s; to replace it, run this in a terminal and confirm, or remove it first", name, f.Path)
