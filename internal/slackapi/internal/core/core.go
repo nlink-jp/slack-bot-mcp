@@ -12,10 +12,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,6 +43,9 @@ const (
 type Method struct {
 	Name   string
 	AsJSON bool // arguments as a JSON body (Block Kit); otherwise a form
+	// Writes marks a method whose repetition shows in Slack: a failure that
+	// may have come after Slack did it is KindMaybeDone (design §2.3).
+	Writes bool
 }
 
 // Options are a client's options. The zero value talks to Slack.
@@ -161,6 +166,10 @@ func (c *client) call(ctx context.Context, m Method, args Args) (*Response, erro
 }
 
 // once makes one request. retryAfter is non-zero only on HTTP 429.
+//
+// For a method that writes, every failure after a connection was had is
+// KindMaybeDone, unless Slack's answer says that it did not do it (design
+// §2.3).
 func (c *client) once(ctx context.Context, m Method, body []byte, contentType string) (*Response, time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
@@ -170,9 +179,18 @@ func (c *client) once(ctx context.Context, m Method, body []byte, contentType st
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", contentType)
+	req, sending := watchSending(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if m.Writes && sending.Load() {
+			return nil, 0, &Error{Kind: KindMaybeDone, msg: "no answer came back after sending began: " + transportError(err)}
+		}
 		return nil, 0, &Error{Kind: KindUnreachable, msg: "cannot reach Slack: " + transportError(err)}
+	}
+	// From here on the request has arrived somewhere.
+	unreachable, badResponse := KindUnreachable, KindBadResponse
+	if m.Writes {
+		unreachable, badResponse = KindMaybeDone, KindMaybeDone
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
@@ -182,10 +200,10 @@ func (c *client) once(ctx context.Context, m Method, body []byte, contentType st
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxBody+1))
 	if err != nil {
-		return nil, 0, &Error{Kind: KindUnreachable, msg: "the answer was cut off: " + transportError(err)}
+		return nil, 0, &Error{Kind: unreachable, msg: "the answer was cut off: " + transportError(err)}
 	}
 	if len(data) > MaxBody {
-		return nil, 0, &Error{Kind: KindBadResponse, Status: resp.StatusCode, msg: fmt.Sprintf("Slack's answer is larger than %d bytes", MaxBody)}
+		return nil, 0, &Error{Kind: badResponse, Status: resp.StatusCode, msg: fmt.Sprintf("Slack's answer is larger than %d bytes", MaxBody)}
 	}
 	var env struct {
 		OK      *bool  `json:"ok"`
@@ -194,12 +212,37 @@ func (c *client) once(ctx context.Context, m Method, body []byte, contentType st
 		Warning string `json:"warning"`
 	}
 	if err := json.Unmarshal(data, &env); err != nil || env.OK == nil {
-		return nil, 0, &Error{Kind: KindBadResponse, Status: resp.StatusCode, msg: fmt.Sprintf("Slack answered HTTP %d without a Web API result", resp.StatusCode)}
+		return nil, 0, &Error{Kind: badResponse, Status: resp.StatusCode, msg: fmt.Sprintf("Slack answered HTTP %d without a Web API result", resp.StatusCode)}
 	}
 	if !*env.OK {
-		return nil, 0, classify(env.Error, env.Needed)
+		se := classify(env.Error, env.Needed)
+		if m.Writes && mayBeDone(se, resp.StatusCode) {
+			se.Kind, se.Status = KindMaybeDone, resp.StatusCode
+			se.msg = fmt.Sprintf("Slack failed while handling the request (%s, HTTP %d)", se.Slack, resp.StatusCode)
+		}
+		return nil, 0, se
 	}
 	return &Response{Body: data, Scopes: scopes(resp.Header)}, 0, nil
+}
+
+// watchSending returns req with a mark that is set once a connection was had
+// for it: no byte of a request leaves before that. The mark may be set for a
+// request that then never left, but not the other way round; WroteHeaders
+// would not do, since the writing goes on in another goroutine and can come
+// after Do has returned a cancellation.
+//
+// Asking for a connection again clears it. The transport resends a POST only
+// when nothing was written on a reused connection or an HTTP/2 peer says it
+// did not process it, so the attempt before did not arrive (design §2.3).
+// That would not hold for a request with an Idempotency-Key header, or for a
+// client that follows redirects; neither is used here.
+func watchSending(req *http.Request) (*http.Request, *atomic.Bool) {
+	var sending atomic.Bool
+	trace := &httptrace.ClientTrace{
+		GetConn: func(string) { sending.Store(false) },
+		GotConn: func(httptrace.GotConnInfo) { sending.Store(true) },
+	}
+	return req.WithContext(httptrace.WithClientTrace(req.Context(), trace)), &sending
 }
 
 func encode(m Method, args Args) ([]byte, string, error) {

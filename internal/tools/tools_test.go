@@ -32,6 +32,9 @@ type fakeSlack struct {
 	mu      sync.Mutex
 	calls   []call
 	answers map[string]func(args map[string]any) string
+	// cut: a method whose answer never comes; the connection is closed once
+	// the request was received.
+	cut map[string]bool
 	// status maps an answer to the HTTP status it is sent with (429 with
 	// Retry-After 1).
 	status map[string]int
@@ -58,7 +61,11 @@ func (f *fakeSlack) serve(t *testing.T) *httptest.Server {
 		f.mu.Lock()
 		f.calls = append(f.calls, call{method, args})
 		h := f.answers[method]
+		cut := f.cut[method]
 		f.mu.Unlock()
+		if cut {
+			panic(http.ErrAbortHandler)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if h == nil {
 			io.WriteString(w, `{"ok":false,"error":"unknown_method"}`)
@@ -258,8 +265,11 @@ func TestSlackErrorsBecomeCodes(t *testing.T) {
 		{`{"ok":false,"error":"invalid_auth"}`, toolerr.CodeAuth, nil},
 		{`{"ok":false,"error":"cant_update_message"}`, toolerr.CodeSlackError, func(e *mcptool.Error) bool { return e.Details["slack_error"] == "cant_update_message" }},
 		{`{"ok":false,"error":"ratelimited"}`, toolerr.CodeRateLimited, func(e *mcptool.Error) bool { return e.Retryable }},
-		{`<html>`, toolerr.CodeBadResponse, nil},
-		{`{"ok":true}`, toolerr.CodeBadResponse, nil}, // no channel and ts
+		{`<html>`, toolerr.CodeMaybeDone, func(e *mcptool.Error) bool { return !e.Retryable }},
+		{`{"ok":true}`, toolerr.CodeMaybeDone, func(e *mcptool.Error) bool { return !e.Retryable }}, // no channel and ts
+		{`{"ok":false,"error":"internal_error"}`, toolerr.CodeMaybeDone, func(e *mcptool.Error) bool {
+			return !e.Retryable && e.Details["slack_error"] == "internal_error"
+		}},
 	} {
 		answer = tc.answer
 		e := toolError(t, tooltest.Call(t, c, "update_message", args), tc.code)

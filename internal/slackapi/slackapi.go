@@ -28,6 +28,7 @@ const (
 	KindSlackError         = core.KindSlackError
 	KindBadResponse        = core.KindBadResponse
 	KindUnreachable        = core.KindUnreachable
+	KindMaybeDone          = core.KindMaybeDone
 )
 
 // Method is a method that does not write. Its field is unexported, so the

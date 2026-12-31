@@ -191,6 +191,8 @@ func (h *handlers) uploadFile(ctx context.Context, a uploadArgs) (any, error) {
 		if errors.Is(err, writer.ErrUploadURL) {
 			return nil, mcptool.NewError(toolerr.CodeBadResponse, err.Error())
 		}
+		// Nothing shows in Slack before the upload is completed, so sending
+		// the file again is harmless however far this got (design §2.4).
 		return nil, mcptool.NewError(toolerr.CodeUnreachable, err.Error()).AsRetryable()
 	}
 	entry := map[string]string{"id": ticket.FileID}
@@ -218,7 +220,7 @@ func (h *handlers) uploadFile(ctx context.Context, a uploadArgs) (any, error) {
 		} `json:"files"`
 	}
 	if err := resp.Decode(&done); err != nil || len(done.Files) == 0 || done.Files[0].ID == "" {
-		return nil, mcptool.NewError(toolerr.CodeBadResponse, "Slack's answer names no file")
+		return nil, toolerr.MaybeDone("Slack said ok, but its answer names no file")
 	}
 	out := uploaded{FileID: done.Files[0].ID, Channel: a.Channel}
 	if !checked {

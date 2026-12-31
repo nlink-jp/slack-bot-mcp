@@ -15,6 +15,9 @@ const (
 	KindSlackError         = "slack_error"
 	KindBadResponse        = "bad_response"
 	KindUnreachable        = "unreachable"
+	// KindMaybeDone: a method that writes failed, and Slack may have done
+	// it. Only a Method with Writes gives it.
+	KindMaybeDone = "maybe_done"
 )
 
 // Error is a failed call. Its message is ours; Slack's error name is kept in
@@ -67,6 +70,19 @@ func classify(name, needed string) *Error {
 		e.Kind, e.msg = KindSlackError, fmt.Sprintf("Slack refused the call (%s)", name)
 	}
 	return e
+}
+
+// mayBeDone reports whether Slack's ok:false leaves open that a write was
+// done (design §2.3). For internal_error and fatal_error Slack's
+// documentation says some of the operation may have succeeded; for the others
+// here it does not say that nothing was done. request_timeout is not one: it
+// means that the request's body did not arrive whole.
+func mayBeDone(e *Error, status int) bool {
+	switch e.Slack {
+	case "internal_error", "fatal_error", "service_unavailable", "file_update_failed", "unknown":
+		return true
+	}
+	return e.Kind == KindSlackError && status >= 500
 }
 
 var slackScope = regexp.MustCompile(`^[a-z_]+:[a-z_.]+(,[a-z_]+:[a-z_.]+)*$`)

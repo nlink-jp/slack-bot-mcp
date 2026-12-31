@@ -95,6 +95,8 @@ To pass the bot token through the environment instead, use `"args": ["mcp", "--b
 
 A message's text is cut at 4,000 characters (`text_truncated`), other strings written by others at 300 (`truncated_fields`), and a result at 256 KiB (`omitted`). What the tools read was written by other people: the server tells the agent to treat it as data. Display names are chosen by each person and can be shared or taken: the tools tell the agent to decide who someone is by user ID.
 
+When a tool that writes (`post_message`, `update_message`, `delete_message`, `add_reaction`, `upload_file`) returns `maybe_done`, the request may have reached Slack and been carried out, and no answer said whether it was. It is not marked `retryable`: sending again could post twice, so the error tells the agent to read the channel or the thread first. When such a tool returns `unreachable` (`retryable: true`), nothing was written.
+
 Calls to Slack are spaced for the whole server: reading history and threads at most 40 a minute across all tools, of which `search_joined` uses at most 30 so that the others can still reply while it runs, and looking people up at most 80 a minute. A call that would have to wait past its deadline returns `rate_limited` instead (`search_joined` stops with `time_cap` and returns what it found).
 
 These rates are those of an app created from the manifest in your own workspace. Since 29 May 2025 Slack limits an app installed outside its own organization and not in the Slack Marketplace to 1 history or thread read a minute, of at most 15 messages; slack-bot-mcp is not meant to be used that way.

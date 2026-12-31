@@ -38,7 +38,7 @@ internal/term/          reading a token with the terminal's echo off (darwin, li
 internal/manifest/      the bundled Slack app manifest (go:embed) and its bot scopes
 internal/slackapi/      Web API: the Reader and its read methods; internal/core makes the calls (Options.Gate before each, retries included)
 internal/ratewin/       the server's call windows (§2.2): history+replies 40/min with 30 for search_joined, users.info 80/min
-internal/slackapi/writer/ the Writer and the write methods (only cmd and tools may import it)
+internal/slackapi/writer/ the Writer and the write methods (only cmd and tools may import it); which of them may be maybe_done
 internal/toolerr/       the tools' error codes and their table; Slack errors to codes
 internal/tools/         the MCP tools, registered by the token's permissions; bounds and cursors;
                         search_joined's two stages (joined.go); list_members (members.go);
@@ -77,6 +77,13 @@ work/fakesup/           a fake los supervisor for checking the watch on real Sla
 - Slack posts a reply whose `thread_ts` names no message into the channel
   itself, so `post_message` checks the parent with `conversations.replies`
   first (measured 2026-12-20).
+- A write that failed after a connection was had is `maybe_done`, never
+  `unreachable`: the caller would post twice (design §2.3). `core` tells by
+  httptrace's `GotConn`, not `WroteHeaders`, which can come after `Do` has
+  returned a cancellation. A `Writer` method counts as a write unless it is
+  marked `preparesOnly`. los names the code in `unsure_codes`: do not rename it.
+- A tool that writes returns `toolerr.MaybeDone`, not `bad_response`, when
+  Slack said ok but the answer lacks its values.
 - Slack ignores unknown arguments and lowers a too-large `limit` silently;
   the tools refuse both before calling (`additionalProperties: false`).
 - A test (`internal/slackapi/writer/imports_test.go`) fails if any package

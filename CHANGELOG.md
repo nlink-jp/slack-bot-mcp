@@ -6,8 +6,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The error code `maybe_done`, for a write that failed after the request was
+  sent to Slack and may have been carried out. It is not `retryable`, and its
+  message says to read the channel or the thread before sending again.
+
 ### Fixed
 
+- An agent could post the same message again and again when the connection was
+  lost after Slack had received it: the tools that write returned `unreachable` with
+  `retryable: true`, as if nothing had been sent. They now return `maybe_done`
+  then, and also when Slack's answer to a write is not a Web API result (was
+  `bad_response`), lacks the values a success has, or is an error such as
+  `internal_error` that leaves open whether it was done (was `slack_error`).
+  `unreachable` from a tool that writes now means that nothing was written.
 - Release archives no longer contain the absolute paths of the machine that built
   them (`go build -trimpath`), and `make verify-release` refuses an
   archive that does.

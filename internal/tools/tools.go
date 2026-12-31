@@ -267,7 +267,7 @@ func (h *handlers) postMessage(ctx context.Context, a postArgs) (any, error) {
 		} `json:"message"`
 	}
 	if err := resp.Decode(&raw); err != nil || !channelID.MatchString(raw.Channel) || !tsShape.MatchString(raw.TS) {
-		return nil, mcptool.NewError(toolerr.CodeBadResponse, "Slack's answer has no channel and ts")
+		return nil, toolerr.MaybeDone("Slack said ok, but its answer has no channel and ts")
 	}
 	out := postResult{Channel: raw.Channel, TS: raw.TS}
 	if tsShape.MatchString(raw.Message.ThreadTS) {
@@ -351,7 +351,7 @@ func (h *handlers) writeAndAnswer(ctx context.Context, m writer.Method, args sla
 	}
 	var out posted
 	if err := resp.Decode(&out); err != nil || !channelID.MatchString(out.Channel) || !tsShape.MatchString(out.TS) {
-		return nil, mcptool.NewError(toolerr.CodeBadResponse, "Slack's answer has no channel and ts")
+		return nil, toolerr.MaybeDone("Slack said ok, but its answer has no channel and ts")
 	}
 	return out, nil
 }

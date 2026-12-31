@@ -9,21 +9,27 @@ import (
 	"github.com/nlink-jp/slack-bot-mcp/internal/slackapi/internal/core"
 )
 
-// Method is a method that writes. Its field is unexported, so the list below
+// Method is a method that writes. Its fields are unexported, so the list below
 // is the whole list.
-type Method struct{ m core.Method }
+type Method struct {
+	m core.Method
+	// preparesOnly: repeating it shows nothing in Slack, so a failure is
+	// never KindMaybeDone (design §2.4). Left out, a method counts as one
+	// that writes, so a forgotten mark errs on that side.
+	preparesOnly bool
+}
 
 // Name is the method's name.
 func (m Method) Name() string { return m.m.Name }
 
 // The methods that write (design §2.4).
 var (
-	ChatPostMessage             = Method{core.Method{Name: "chat.postMessage", AsJSON: true}}
-	ChatUpdate                  = Method{core.Method{Name: "chat.update", AsJSON: true}}
-	ChatDelete                  = Method{core.Method{Name: "chat.delete"}}
-	ReactionsAdd                = Method{core.Method{Name: "reactions.add"}}
-	FilesGetUploadURLExternal   = Method{core.Method{Name: "files.getUploadURLExternal"}}
-	FilesCompleteUploadExternal = Method{core.Method{Name: "files.completeUploadExternal"}}
+	ChatPostMessage             = Method{m: core.Method{Name: "chat.postMessage", AsJSON: true}}
+	ChatUpdate                  = Method{m: core.Method{Name: "chat.update", AsJSON: true}}
+	ChatDelete                  = Method{m: core.Method{Name: "chat.delete"}}
+	ReactionsAdd                = Method{m: core.Method{Name: "reactions.add"}}
+	FilesGetUploadURLExternal   = Method{m: core.Method{Name: "files.getUploadURLExternal"}, preparesOnly: true}
+	FilesCompleteUploadExternal = Method{m: core.Method{Name: "files.completeUploadExternal"}}
 )
 
 // Writer calls the methods that write.
@@ -34,5 +40,7 @@ func New(token string, o slackapi.Options) *Writer { return &Writer{core.New(tok
 
 // Call calls m.
 func (w *Writer) Call(ctx context.Context, m Method, args slackapi.Args) (*slackapi.Response, error) {
-	return w.c.Call(ctx, m.m, args)
+	cm := m.m
+	cm.Writes = !m.preparesOnly
+	return w.c.Call(ctx, cm, args)
 }
