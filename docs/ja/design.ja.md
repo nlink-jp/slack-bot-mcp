@@ -2,6 +2,7 @@
 
 > Status: Approved（2026-12-20。同日、los の `split_delivery` を受けた改訂と、段 2a の実測を受けた `post_message` の `thread_ts` の確かめと、段 2b でスリープを前提から外した改訂と、接続の TLS を 1.3 だけにした改訂も承認。リリースの前の独立の検証を受けた改訂のうち、`link_disabled` から戻ったときに `health` を 1 分待って戻す決まりと、Windows 版を配らないことも承認）
 > 改訂（v0.2.0、2026-12-20 承認。設計の独立の検証 2 回と実測 M10 を受けた直しを含む。実装の独立の検証 2 回を受けた追記も同日承認：`channels` の重なり・読めないチャンネル・一覧の途中で止まったとき・`list_members` の 50 秒が呼び出し全体にかかること・呼び手の期限・誤りの書き方）：`search_joined` がスレッドの返事も探し、投稿した人で絞れ、上限を上げて時間で区切る。チャンネルの参加者を返す `list_members` を足し、`get_user` の名前を `profile` から読む（2026-12-20、利用者の依頼。実測 M8・M9）。
+> 改訂（2026-12-31、利用者の依頼と案の承認）：書き込みが届いたかもしれない失敗を `maybe_done` として、`unreachable`・`bad_response` と分ける（§2.3）。v0.2.0 では、投稿が届いた後に接続が切れても `unreachable`（`retryable: true`）が返り、呼び手が出し直して同じ投稿が 3 件重なった（los と本物の Slack での確かめ）。
 > 部品と判断の理由：[アーキテクチャ](architecture.ja.md)
 
 部品ごとに、入力・出力・手順・上限・誤りと悪意のある入力の扱い・試験を書く。試験の「答えを決めるもの」は、実装から取らず、RFC・Slack の文書・実測の記録・los の約束から取る。
@@ -78,7 +79,7 @@ app_token = "xapp-…"              # watch に使うときだけ
 
 - `POST https://slack.com/api/<メソッド>`。`Authorization: Bearer <トークン>`。引数は `application/x-www-form-urlencoded`。Block Kit を送る `chat.postMessage`・`chat.update` だけ `application/json; charset=utf-8`。
 - 土台の URL は差し替えられる（試験のため）。`https` 以外は、試験の組み立てでしか受けない。
-- 1 回の要求の期限は 30 秒。応答の本体は 8 MiB まで読み、超えたら `bad_response`。
+- 1 回の要求の期限は 30 秒。応答の本体は 8 MiB まで読み、超えたら `bad_response`（書くメソッドは `maybe_done`。§2.3）。
 - メソッドは閉じた一覧（§2.4）から選ぶ。一覧に無いメソッドを呼ぶ道は無い。
 
 ### 2.2 回数制限
@@ -107,6 +108,24 @@ app_token = "xapp-…"              # watch に使うときだけ
 | そのほか | `slack_error`（Slack の名前をそのまま `details.slack_error` に） |
 
 - 本体が JSON でない、`ok` が無い：`bad_response`。つながらない・期限切れ：`unreachable`。
+- **書くメソッドで、届いたかもしれない失敗：`maybe_done`。** 呼び手が `unreachable` と同じように出し直すと、同じ投稿が重なるからである。当たるのは、§2.4 で「書く」の印のあるメソッドの、次の失敗である。
+
+| 失敗 | 種類 |
+|---|---|
+| 接続を得る前の失敗（名前が引けない、接続を断られた、TLS や中継の失敗、その間の期限切れ・取り消し）、回数制限の待ちの間の取り消し | `unreachable`（何も送っていない） |
+| 接続を得た後の失敗（答えの前か途中で切れた、期限切れ、取り消し） | `maybe_done` |
+| 答えが Web API の形でない（HTTP 5xx の案内のページ、`ok` が無い、8 MiB を超える、リダイレクト） | `maybe_done`。どこまで進んだかを答えが示さない |
+| `ok: true` だが、あるはずの値（`channel`・`ts`・ファイルの ID）が無い（道具の側で見る） | `maybe_done`。Slack は行ったと答えている |
+| `ok: false` で `internal_error`・`fatal_error` | `maybe_done`。Slack の文書が「誤りの前に、操作の一部が成功していることがある」と書く |
+| `ok: false` で `service_unavailable`・`file_update_failed`、`error` が無いか名前の形でない、または上の表で `slack_error` になるものが HTTP 5xx で来た | `maybe_done`。行わなかったと言い切る記述が文書に無い |
+| そのほかの `ok: false`（`request_timeout` を含む） | 上の表のまま。Slack は断っている。`request_timeout` は、名前と違い「POST のデータが無いか途中で切れていた」という断りである（同じ文書） |
+| 429 | `rate_limited` のまま（行っていない） |
+
+  - Slack の文書は [chat.postMessage](https://docs.slack.dev/reference/methods/chat.postMessage) と [files.completeUploadExternal](https://docs.slack.dev/reference/methods/files.completeUploadExternal) の誤りの表（2026-12-31 に読んだ）。
+  - 送り始めたかは、`net/http/httptrace` の `GotConn`（接続を得た）で見分ける。要求の 1 バイト目は、その後にしか出ない。`WroteHeaders` は使わない。書くのは別の流れなので、取り消しのときに、印が付く前に誤りが返り、その後で要求が出ることがある。`GotConn` は、まだ書いていないものも `maybe_done` に数えるが、その逆は起きない。
+  - `GetConn`（接続を求めた）で印を戻す。Go が POST を自分で送り直すのは、使い回した接続に 1 バイトも書けなかったときと、HTTP/2 の相手が処理していないと示したとき（`REFUSED_STREAM`、`GOAWAY` より後のストリーム。RFC 9113 §8.7）だけなので、前の試みは届いていない。
+  - 読むメソッドと、印の無い `files.getUploadURLExternal` は、これまでのとおりである。
+
 - 誤りの文に URL を入れるときは、問い合わせの部分（`?` から後）を外す。Go の `url.Error` は URL 全文を引用し、`apps.connections.open` の URL には接続の券（`ticket`）が入るからである（ナレッジ「Go の `url.Error` は URL 全文を引用する」）。
 
 ### 2.4 メソッドの一覧
@@ -122,10 +141,13 @@ app_token = "xapp-…"              # watch に使うときだけ
 | `users.info` | tools | |
 | `conversations.members` | tools | |
 | `assistant.search.context` | tools | |
-| `files.getUploadURLExternal`・`files.completeUploadExternal`（と、返された URL への本体の送信） | tools | 書く |
+| `files.getUploadURLExternal`（と、返された URL への本体の送信） | tools | 準備だけ |
+| `files.completeUploadExternal` | tools | 書く |
 | `apps.connections.open`（接続用のトークン） | socketmode・doctor | |
 
-`watch` に渡す呼び出し口は、「書く」の印の無いメソッドだけを受ける型にする（`slackapi.Reader`）。書くメソッドは別の型（`slackapi.Writer`）にあり、`watch` のパッケージはそれを読み込まない。これを試験で確かめる（§8.1）。
+「準備だけ」は、書く権限を使うが、繰り返しても Slack に何も現れないものである（`files.completeUploadExternal` を呼ばなければ、送ったファイルは捨てられる。Slack の文書）。失敗しても `maybe_done` にしない。`slackapi.Writer` のメソッドは、「準備だけ」と書かない限り「書く」として扱う。後から足したメソッドで書き忘れても、`maybe_done` の側に倒れる。
+
+`watch` に渡す呼び出し口は、「書く」「準備だけ」の印の無いメソッドだけを受ける型にする（`slackapi.Reader`）。書くメソッドは別の型（`slackapi.Writer`）にあり、`watch` のパッケージはそれを読み込まない。これを試験で確かめる（§8.1）。
 
 ## 3. tools（MCP の道具）
 
@@ -172,6 +194,7 @@ app_token = "xapp-…"              # watch に使うときだけ
   - `thread_ts` があるときは、投稿の前に `conversations.replies`（`ts` = `thread_ts`、`limit` = 1）で、その投稿がチャンネルに在ることを確かめる。`thread_not_found` なら何も投稿せず `invalid_arguments`（「`thread_ts` の投稿がこのチャンネルに無い」）。Slack は在らない `thread_ts` を断らず、チャンネルにふつうの投稿として出すからである（実測 [2026-12-20 出力の中核](work/2026-12-20-output-core-measurements.ja.md)）。チャンネルの誤り（`not_in_channel` など）はそのまま返す。
   - 履歴を読む権限（`*:history`）が 1 つも無いとき、または確かめが `missing_scope` になったときは、確かめずに投稿し、答えの `message.thread_ts` で行き先を見る。スレッドに入らなかったら、結果に `"in_thread": false` と「`thread_ts` の投稿が見つからず、チャンネルに投稿された」という `note` を付ける。確かめた後でもスレッドに入らなかったときは（確かめと投稿の間に親が消されたなど）、「スレッドでなくチャンネルに投稿された」という `note` を付ける。
   - 結果 `{"channel", "ts", "thread_ts"?}`。`thread_ts` は実際に入ったスレッドの親の `ts`（返事を指すと親のスレッドに入るので、渡したものと違うことがある。同じ実測）。los は `result_id = "ts"`。
+  - `thread_ts` の確かめは読み取りなので、その失敗は `maybe_done` にならない（何も投稿していない）。
   - DM のチャンネル（`D…`）にも書ける。ただし、ボットが入っている DM（人が始めた DM）だけで、新しく DM を始めることはできない（`im:write` を求めない）。
 - **`update_message`** `{channel, ts, text, blocks?}` → `{"channel", "ts"}`。他人の投稿は Slack が断る（`cant_update_message` → `slack_error`）。
 - **`delete_message`** `{channel, ts}` → `{"deleted": true}`。
@@ -223,14 +246,16 @@ app_token = "xapp-…"              # watch に使うときだけ
   - 開いた後で、開いたファイルが実際にどこにあるかを OS に問い（macOS は F_GETPATH、Linux は `/proc/self/fd`）、そのパスでもう一度判定する：`work_dir` の中にあり、`OutboundPath` を通ること。確かめてから開くまでの間に、途中のフォルダをリンクにすり替えられる隙を塞ぐためである（コミット 8866a08 の自動の確認）。
   - 大きさは 50 MiB まで。`title` は 255 文字まで、`initial_comment` は 4,000 文字まで。
   - `thread_ts` は、`post_message` と同じく、送る前にそのメッセージがあるかを確かめ、無ければ何も送らずに断る（独立の検証の所見。Slack の `files.completeUploadExternal` が無い親をどう扱うかは実測していないので、確かめてから送る）。履歴を読む権限が無いか、確かめが `missing_scope` になったときは、確かめずに送り、「`thread_ts` を確かめられなかった。その投稿が無ければ、ファイルはチャンネルそのものにあるかもしれない」という `note` を付ける（Slack の答えは、ファイルがどこに入ったかを示さないため）。
-  - `files.getUploadURLExternal`（`filename`・`length`）→ 返された URL へ本体を送る → `files.completeUploadExternal`（`files`・`channel_id`・`thread_ts`・`initial_comment`）。
+  - `files.getUploadURLExternal`（`filename`・`length`）→ 返された URL へ本体を送る → `files.completeUploadExternal`（`files`・`channel_id`・`thread_ts`・`initial_comment`）。`maybe_done` になりうるのは最後の段だけである。その前の失敗では、チャンネルに何も現れない。
   - 返された URL は `https` で、ホストが `files.slack.com` のときだけ送る。その送信にはトークンを付けない（文書では認可の見出しは要らない）。リダイレクトはたどらない（ナレッジ「資格情報がリダイレクトを追ってよいのは、要求を開始したドメインの内側だけ」）。
   - 結果 `{"file_id", "channel", "ts"?}`。スレッドに添えたファイルはチャンネルへの同時投稿にできない（RFP §7）ので、その引数は持たない。
 - **`get_usage`** `{}` → 使い方の説明（道具ごとの目的、誤りの表、応答の上限、読んだ文は他人が書いたデータであること）。
 
 ### 3.5 道具の誤り
 
-`mcptool.NewError` で返す。コードの一覧：`invalid_arguments`・`missing_argument`（mcptool）・`auth`・`missing_scope`・`not_in_channel`・`rate_limited`（`retryable: true`）・`action_token_expired`・`slack_error`・`unreachable`（`retryable: true`）・`bad_response`・`response_too_large`・`file_too_large`・`work_dir_required` などの `workdir` のコード。`get_usage` の表は、この一覧をソースから読む試験で押さえる（ナレッジ「説明書の誤りの表は、コードの定数をソースから読む試験で押さえる」）。
+`mcptool.NewError` で返す。コードの一覧：`invalid_arguments`・`missing_argument`（mcptool）・`auth`・`missing_scope`・`not_in_channel`・`rate_limited`（`retryable: true`）・`action_token_expired`・`slack_error`・`unreachable`（`retryable: true`）・`bad_response`・`maybe_done`・`response_too_large`・`file_too_large`・`work_dir_required` などの `workdir` のコード。`get_usage` の表は、この一覧をソースから読む試験で押さえる（ナレッジ「説明書の誤りの表は、コードの定数をソースから読む試験で押さえる」）。
+
+`maybe_done` には `retryable` を付けない。文は、何が起きたかに続けて「行われたかもしれない。チャンネルかスレッドを読んで確かめ、行われていないときだけ出し直す」と書く（英語）。Slack が名前を付けて答えたときは `details.slack_error` に添える。コードの名前は、los の設定 `unsure_codes = ["maybe_done"]` が使う約束なので変えない。書く道具が `unreachable`・`bad_response`・`rate_limited` を返したときは、何も書かれていない。
 
 ## 4. watch
 
@@ -447,6 +472,7 @@ app_token = "xapp-…"              # watch に使うときだけ
 | config | 探す順、権限 0644 の拒否、知らないキー、名指した env の欠け、空の値、形の違うトークン、HOME と XDG_CONFIG_HOME の差し替え | 本書 §1、ナレッジ |
 | profile | 書いたファイルが 0600、既存の上書きの確認、端末でない入力 | 本書 §1.4 |
 | slackapi | 偽の Slack（`httptest`）で、429 の待ちと回数、誤りの分け方、本体の上限、権限の見出しの読み方 | 本書 §2、Slack の文書、実測 M1・M4 |
+| slackapi・tools（`maybe_done`） | 偽の Slack が、要求を受け取ってから切る、答えの途中で切る、答えずに期限が切れる、接続を断る、TLS の途中で切る、5xx・JSON でない答え・大きすぎる答え・リダイレクト、`internal_error` などの名前を返す。HTTP/1.1 と HTTP/2 の両方。使い回した接続に書けず、つなぎ直しも断られたときは `unreachable`。書くメソッドの全部（ソースから読む）と読むメソッドで分かれること。どの道具も、届いたかもしれないときに `retryable` を付けず、要求を 2 度出さないこと。`thread_ts` の確かめとファイルの準備の失敗は `maybe_done` にならないこと | 本書 §2.3・§2.4、Slack の文書、2026-12-31 の再現 |
 | slackapi | `watch` のパッケージが `slackapi.Writer` を読み込んでいないこと（`go list -deps` で確かめる） | アーキテクチャ §5.1 |
 | tools | 権限の組み合わせごとの道具の一覧、引数の形、応答の 3 段の上限、カーソルが別の問い合わせで断られること、誤りのコードと `get_usage` の表の一致、`tooltest.ProbeMatrix`・`SchemaContract` | 本書 §3、mcptool |
 | tools（search_joined・list_members・get_user・窓） | `search_joined`：スレッドの返事が見つかること、範囲より前の親のスレッドを読まないこと、返事を `oldest` なしで新しい方から読むこと、`latest_reply` の順と早めの終わり（終えたときに、読まなかったスレッドにそれより新しい一致が無いこと。呼び出しの上限にちょうど当たるときも早めの終わりが先）、チャンネルの中で `limit` で止まらないこと、`thread_broadcast` を 1 度だけ数えること、`ts` が同じときの並び、`user` の絞り込みと `query` との組み合わせ、知らせ（入退室・トピックの変更・ピン留め）を除くこと、`bot_id` だけの投稿が `user` で出ないこと、`query` も `user` も無ければ断ること、`max_seconds` の範囲と既定、チャンネルの段が上限の半分で次の段へ進み、その後スレッドの段を終えても `incomplete` が付くこと、早めの終わりでも読み残しがあれば `incomplete` が付くこと、スレッドの段で上限に当たること、決めた 3 つの誤りだけを飛ばして `note` に数えること、そのほかの誤りが誤りになること、どちらの段の `rate_limited` も呼び出しを終えること、`time_cap` で一致を返すこと、呼び手の ctx が切れたら誤りになること、`threads_unread`・`channels_unread` の並びと 50 件の上限と `_total`、`scanned` の 3 つの数。窓（偽の時計）：41 回目が待つこと、先着順であること、`search_joined` が 31 回目で待ち、そのあいだにほかの道具が残りの 10 回を使えること、`read_channel`・`read_thread`・`post_message` のスレッドの確かめも同じ窓を使うこと、期限を越える窓の待ちと 429 の待ちをしないこと（`search_joined` では `time_cap`、ほかの道具では `rate_limited`）、`users.info` の 1 分 80 回の窓を `get_user` と `list_members` が分け合うこと。`list_members`：ボットが入っていない会話を `not_in_channel` で断ること、一覧の権限の無い種類を断ること、除く人と `include_bots`・`ids_only`、ID の形の確かめと `malformed`、1 人の失敗を `unresolved` にすること、時間の上限と `rate_limited` で残りを `unresolved` にして `note` を付けること、`unresolved` を除かないこと、除いた後の空のページと `next_cursor`。`get_user`：名前を `profile` から読むこと、`deleted`、Slackbot を `is_bot` にすること。`get_usage` と道具の説明が、スレッドの返事と窓について新しい決まりを述べること | 本書 §2.2・§3.4、実測 M3・M8・M9・M10、実測の記録 watch-measurements、Slack の文書（Tier・社内のアプリ） |

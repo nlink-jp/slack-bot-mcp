@@ -66,7 +66,7 @@ Conversely, every component carries some RFP item. The only thing outside the RF
 
 ### slackapi
 
-- Returns: the body of Slack's response; the token's permissions (`X-Oauth-Scopes`); on error, a kind from a closed list (`auth`, `missing_scope`, `not_in_channel`, `rate_limited`, `invalid_action_token`, `slack_error`, `unreachable`, `bad_response`) and Slack's error name.
+- Returns: the body of Slack's response; the token's permissions (`X-Oauth-Scopes`); on error, a kind from a closed list (`auth`, `missing_scope`, `not_in_channel`, `rate_limited`, `invalid_action_token`, `slack_error`, `unreachable`, `bad_response`, and `maybe_done`, for the methods that write only: it may have reached Slack) and Slack's error name.
 - Promises: waits as `Retry-After` says on 429 (bounded); bounds how much of a response it reads; never lets a token out.
 
 ### tools

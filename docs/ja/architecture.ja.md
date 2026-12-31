@@ -66,7 +66,7 @@
 
 ### slackapi
 
-- 返すもの：Slack の応答の本体、トークンの権限（`X-Oauth-Scopes`）、誤りなら閉じた一覧の種類（`auth`・`missing_scope`・`not_in_channel`・`rate_limited`・`invalid_action_token`・`slack_error`・`unreachable`・`bad_response`）と、Slack の誤りの名前。
+- 返すもの：Slack の応答の本体、トークンの権限（`X-Oauth-Scopes`）、誤りなら閉じた一覧の種類（`auth`・`missing_scope`・`not_in_channel`・`rate_limited`・`invalid_action_token`・`slack_error`・`unreachable`・`bad_response`・`maybe_done`（書くメソッドだけ。届いたかもしれない））と、Slack の誤りの名前。
 - 約束：429 には `Retry-After` のとおりに待つ（上限つき）。応答の読み取りに上限を置く。トークンを外へ出さない。
 
 ### tools

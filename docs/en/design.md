@@ -2,6 +2,7 @@
 
 > Status: Approved (2026-12-20, including the same day's revision for los's `split_delivery`, the check of `post_message`'s `thread_ts` that followed Phase 2a's measurement, and the Phase 2b revisions taking sleep out of the premises and requiring TLS 1.3 for the connection; of the revisions after the independent verification before release, also the rule that `health` waits a minute before recovering from `link_disabled`, and shipping no Windows build)
 > Revision (v0.2.0, approved 2026-12-20, with the fixes from two independent design reviews and measurement M10; the additions after the two independent implementation reviews, approved the same day: repeated `channels`, channels that cannot be read, a stop while listing channels, `list_members`' 50 seconds covering the whole call, the caller's deadline, and how errors are worded): `search_joined` also searches thread replies, can narrow by who posted, and has higher bounds cut by time. `list_members` is added to return a channel's members, and `get_user` reads names from `profile` (2026-12-20, at the user's request; measurements M8 and M9).
+> Revision (2026-12-31, at the user's request, who approved the proposal): a write that failed but may have reached Slack becomes `maybe_done`, apart from `unreachable` and `bad_response` (§2.3). In v0.2.0 a connection lost after the post had arrived still returned `unreachable` (`retryable: true`), and the caller sent the same post three times (seen with los on real Slack).
 > Components and the reasons for decisions: [architecture](architecture.md)
 
 Per component: inputs, outputs, procedure, bounds, handling of errors and hostile input, and tests. What decides a test's expected result is never taken from the implementation, but from the RFCs, Slack's documentation, the measurement record and the los contract.
@@ -78,7 +79,7 @@ Checks in order and prints for each "good / bad, and what to do next". No token 
 
 - `POST https://slack.com/api/<method>` with `Authorization: Bearer <token>`. Arguments as `application/x-www-form-urlencoded`; only `chat.postMessage` and `chat.update`, which send Block Kit, use `application/json; charset=utf-8`.
 - The base URL can be replaced (for tests). Anything other than `https` is accepted only in a test build.
-- Each request has a 30-second deadline. Up to 8 MiB of the body is read; beyond that, `bad_response`.
+- Each request has a 30-second deadline. Up to 8 MiB of the body is read; beyond that, `bad_response` (`maybe_done` for a method that writes; §2.3).
 - Methods come from a closed list (§2.4). There is no path to call a method outside it.
 
 ### 2.2 Rate limits
@@ -107,6 +108,24 @@ Checks in order and prints for each "good / bad, and what to do next". No token 
 | anything else | `slack_error` (Slack's name as is in `details.slack_error`) |
 
 - A body that is not JSON, or has no `ok`: `bad_response`. Unreachable or timed out: `unreachable`.
+- **A failed write that may have reached Slack: `maybe_done`.** A caller that sends again, as it does for `unreachable`, would post twice. It covers these failures of the methods marked "writes" in §2.4:
+
+| Failure | Kind |
+|---|---|
+| Before a connection is had (a name that does not resolve, a refused connection, a TLS or proxy failure, a timeout or cancellation meanwhile), or cancelled while waiting for a rate limit | `unreachable` (nothing was sent) |
+| After a connection is had (cut before or during the answer, timed out, cancelled) | `maybe_done` |
+| An answer that is not a Web API result (an HTTP 5xx page, no `ok`, over 8 MiB, a redirect) | `maybe_done`: the answer does not say how far it got |
+| `ok: true` without a value it should have (`channel`, `ts`, the file's ID; checked by the tools) | `maybe_done`: Slack says it was done |
+| `ok: false` with `internal_error` or `fatal_error` | `maybe_done`: Slack's documentation says some aspect of the operation may have succeeded before the error |
+| `ok: false` with `service_unavailable` or `file_update_failed`, with no `error` or one not shaped like a name, or one that the table above makes `slack_error` arriving with HTTP 5xx | `maybe_done`: nothing in the documentation says it was not done |
+| Any other `ok: false` (`request_timeout` included) | As in the table above: Slack refused it. Despite its name, `request_timeout` is a refusal: "the POST data was either missing or truncated" (same documentation) |
+| 429 | Still `rate_limited` (not done) |
+
+  - Slack's documentation is the error tables of [chat.postMessage](https://docs.slack.dev/reference/methods/chat.postMessage) and [files.completeUploadExternal](https://docs.slack.dev/reference/methods/files.completeUploadExternal) (read 2026-12-31).
+  - Whether sending began is told by `GotConn` (a connection was had) of `net/http/httptrace`: the request's first byte leaves only after it. `WroteHeaders` is not used: another goroutine does the writing, so on a cancellation the error can return before the mark is set and the request leave afterwards. `GotConn` also counts some requests not yet written as `maybe_done`, but never the reverse.
+  - `GetConn` (a connection was asked for) clears the mark. Go resends a POST by itself only when not one byte could be written to a reused connection, or when an HTTP/2 peer says it did not process it (`REFUSED_STREAM`, a stream after `GOAWAY`; RFC 9113 §8.7), so the attempt before did not arrive.
+  - The methods that read, and `files.getUploadURLExternal`, which does not have the mark, stay as they were.
+
 - When error text includes a URL, the query part (from `?`) is removed. Go's `url.Error` quotes the whole URL, and the URL from `apps.connections.open` carries the connection ticket (`ticket`) (knowledge "Go's `url.Error` quotes the whole URL").
 
 ### 2.4 Methods
@@ -122,10 +141,13 @@ Checks in order and prints for each "good / bad, and what to do next". No token 
 | `users.info` | tools | |
 | `conversations.members` | tools | |
 | `assistant.search.context` | tools | |
-| `files.getUploadURLExternal`, `files.completeUploadExternal` (and sending the body to the returned URL) | tools | writes |
+| `files.getUploadURLExternal` (and sending the body to the returned URL) | tools | only prepares |
+| `files.completeUploadExternal` | tools | writes |
 | `apps.connections.open` (connection token) | socketmode, doctor | |
 
-The client handed to `watch` is a type that accepts only the methods without the "writes" mark (`slackapi.Reader`). The writing methods are on another type (`slackapi.Writer`), which the `watch` package does not import. A test checks this (§8.1).
+"Only prepares" uses the permission to write, but repeating it shows nothing in Slack (without `files.completeUploadExternal`, the file sent is discarded; Slack's documentation). Its failure is never `maybe_done`. A method of `slackapi.Writer` counts as "writes" unless it is said to only prepare, so one added later without saying so falls on the `maybe_done` side.
+
+The client handed to `watch` is a type that accepts only the methods without the "writes" or "only prepares" mark (`slackapi.Reader`). The writing methods are on another type (`slackapi.Writer`), which the `watch` package does not import. A test checks this (§8.1).
 
 ## 3. tools (MCP tools)
 
@@ -172,6 +194,7 @@ Channels are checked against `^[CGD][A-Z0-9]{2,20}$`, `ts` against `^\d{10}\.\d{
   - With `thread_ts`, before posting, `conversations.replies` (`ts` = `thread_ts`, `limit` = 1) checks that the message is in the channel. On `thread_not_found` nothing is posted and the answer is `invalid_arguments` ("no message `thread_ts` in this channel"), because Slack does not refuse a `thread_ts` that does not exist: it posts to the channel as an ordinary message (measurement [2026-12-20 output core](work/2026-12-20-output-core-measurements.md)). A channel error (`not_in_channel` and the like) is returned as it is.
   - When the token has no history permission (`*:history`) at all, or the check answers `missing_scope`, the message is posted without the check and the answer's `message.thread_ts` shows where it went. If it is not in a thread, the result carries `"in_thread": false` and a `note` saying that the `thread_ts` message was not found and the message went to the channel. If it was checked and still is not in a thread (the parent was deleted between the check and the post, say), the `note` says that it went to the channel, not into the thread.
   - Result `{"channel", "ts", "thread_ts"?}`. `thread_ts` is the `ts` of the parent of the thread it went into (naming a reply puts it in the parent's thread, so it can differ from the one given; same measurement). los uses `result_id = "ts"`.
+  - The check of `thread_ts` is a read, so its failure is never `maybe_done` (nothing was posted).
   - DM channels (`D…`) can be written to — but only DMs the bot is in (ones a person opened). A new DM cannot be opened (`im:write` is not requested).
 - **`update_message`** `{channel, ts, text, blocks?}` → `{"channel", "ts"}`. Slack refuses others' posts (`cant_update_message` → `slack_error`).
 - **`delete_message`** `{channel, ts}` → `{"deleted": true}`.
@@ -223,14 +246,16 @@ Channels are checked against `^[CGD][A-Z0-9]{2,20}$`, `ts` against `^\d{10}\.\d{
   - After opening, it asks the system where the opened file really is (F_GETPATH on macOS, `/proc/self/fd` on Linux) and judges that path again: it must lie in `work_dir` and pass `OutboundPath`. This closes the moment between the checks and the opening, in which a folder on the way could be swapped for a link (the automated review of commit 8866a08).
   - Size up to 50 MiB. `title` up to 255 characters, `initial_comment` up to 4,000.
   - `thread_ts` is checked before anything is sent, as `post_message` does, and refused if it names no message (independent verification finding; how `files.completeUploadExternal` treats a missing parent is not measured, so it is checked first). With no history permission, or when the check answers `missing_scope`, the file is sent unchecked with a `note` saying that `thread_ts` could not be checked and that, if that message does not exist, the file may be in the channel itself (Slack's answer does not say where the file went).
-  - `files.getUploadURLExternal` (`filename`, `length`) → send the body to the returned URL → `files.completeUploadExternal` (`files`, `channel_id`, `thread_ts`, `initial_comment`).
+  - `files.getUploadURLExternal` (`filename`, `length`) → send the body to the returned URL → `files.completeUploadExternal` (`files`, `channel_id`, `thread_ts`, `initial_comment`). Only the last step can be `maybe_done`: a failure before it leaves nothing in the channel.
   - The body is sent only if the returned URL is `https` with the host `files.slack.com`. No token is attached to that request (the documentation needs no authorization header). Redirects are not followed (knowledge "Credentials may follow a redirect only within the domain that started the request").
   - Result `{"file_id", "channel", "ts"?}`. A file attached in a thread cannot be broadcast to the channel (RFP §7), so there is no such argument.
 - **`get_usage`** `{}` → the manual (each tool's purpose, the error table, response bounds, and that text read is data written by others).
 
 ### 3.5 Tool errors
 
-Returned with `mcptool.NewError`. Codes: `invalid_arguments`, `missing_argument` (mcptool), `auth`, `missing_scope`, `not_in_channel`, `rate_limited` (`retryable: true`), `action_token_expired`, `slack_error`, `unreachable` (`retryable: true`), `bad_response`, `response_too_large`, `file_too_large`, and the `workdir` codes such as `work_dir_required`. The `get_usage` table is held to this list by a test that reads the constants from the source (knowledge "Hold the manual's error table to the code's constants with a test that reads the source").
+Returned with `mcptool.NewError`. Codes: `invalid_arguments`, `missing_argument` (mcptool), `auth`, `missing_scope`, `not_in_channel`, `rate_limited` (`retryable: true`), `action_token_expired`, `slack_error`, `unreachable` (`retryable: true`), `bad_response`, `maybe_done`, `response_too_large`, `file_too_large`, and the `workdir` codes such as `work_dir_required`. The `get_usage` table is held to this list by a test that reads the constants from the source (knowledge "Hold the manual's error table to the code's constants with a test that reads the source").
+
+`maybe_done` does not carry `retryable`. Its message says what happened, then that the write may have been done: read the channel or the thread to check, and send again only if it was not. When Slack answered with a name, it is in `details.slack_error`. The code's name is part of a contract with los's setting `unsure_codes = ["maybe_done"]` and does not change. When a tool that writes returns `unreachable`, `bad_response` or `rate_limited`, nothing was written.
 
 ## 4. watch
 
@@ -447,6 +472,7 @@ Written means delivered. Standard input is not read. On SIGINT or SIGTERM, send 
 | config | Search order, refusing mode 0644, unknown keys, a named env that is missing, empty values, wrongly shaped tokens, replacing HOME and XDG_CONFIG_HOME | This document §1, knowledge |
 | profile | The written file is 0600, confirming an overwrite, non-terminal input | This document §1.4 |
 | slackapi | Against a fake Slack (`httptest`): 429 waits and counts, error sorting, body bound, reading the permission header | This document §2, Slack documentation, measurements M1 and M4 |
+| slackapi, tools (`maybe_done`) | A fake Slack that cuts after receiving the request, cuts in the middle of the answer, never answers until the deadline, refuses the connection, cuts during TLS, answers 5xx, something not JSON, too much or a redirect, or gives names such as `internal_error`; over HTTP/1.1 and HTTP/2. `unreachable` when a reused connection could not be written to and connecting again is refused. All the methods that write (read from the source) apart from those that read. No tool sets `retryable` or sends the request twice when it may have arrived. A failure of the `thread_ts` check or of preparing a file is not `maybe_done` | This document §2.3 and §2.4, Slack's documentation, the reproduction of 2026-12-31 |
 | slackapi | The `watch` package does not import `slackapi.Writer` (checked with `go list -deps`) | Architecture §5.1 |
 | tools | The tool list per permission combination, argument shapes, the three-tier response bound, a cursor refused for another query, error codes matching the `get_usage` table, `tooltest.ProbeMatrix`, `SchemaContract` | This document §3, mcptool |
 | tools (search_joined, list_members, get_user, window) | `search_joined`: a thread reply is found; a thread whose parent is before the range is not read; replies read without `oldest`, newest first; the `latest_reply` order and the early end (when it ends, no unread thread holds a newer match; the early end comes first even when the call bound is reached at the same moment); no stop at `limit` inside a channel; a `thread_broadcast` counted once; the order of equal `ts`; the `user` filter and its combination with `query`; notices (join, leave, topic change, pin) left out; a post with only `bot_id` not found by `user`; refusing neither `query` nor `user`; the range and default of `max_seconds`; the channel stage moving on at half the bounds, with `incomplete` present even when the thread stage then finishes; `incomplete` present after an early end that left something unread; a bound reached in the thread stage; only the three named errors skipped and counted in `note`; any other error returned as an error; `rate_limited` ending the call in either stage; matches returned with `time_cap`; an error when the caller's ctx ends; the order of `threads_unread` and `channels_unread`, their bound of 50 and their `_total`; the three counts of `scanned`. The window (fake clock): the 41st call waits; first come, first served; `search_joined` waits at its 31st call while the other tools use the remaining 10; `read_channel`, `read_thread` and `post_message`'s thread check use the same window; a window or 429 wait past the deadline is not made (`time_cap` in `search_joined`, `rate_limited` in the other tools); `get_user` and `list_members` share the 80-a-minute window of `users.info`. `list_members`: a conversation the bot is not in refused with `not_in_channel`; a kind the bot may not list refused; who is left out, `include_bots` and `ids_only`; the ID shape check and `malformed`; one person's failure as `unresolved`; the time bound and `rate_limited` turning the rest `unresolved` with a `note`; `unresolved` not left out; an empty page after the leaving out with `next_cursor`. `get_user`: names read from `profile`; `deleted`; Slackbot as `is_bot`. `get_usage` and the tool descriptions state the new rules on thread replies and the window | This document §2.2 and §3.4, measurements M3, M8, M9 and M10, record watch-measurements, Slack's documentation (tiers, internal apps) |
