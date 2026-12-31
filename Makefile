@@ -22,7 +22,7 @@ PLATFORMS := darwin/arm64 linux/amd64 linux/arm64
 ## build: Build binary for the current OS/Arch → ./dist/slack-bot-mcp
 build:
 	@mkdir -p $(DIST_DIR)
-	go build $(LDFLAGS) -o $(DIST_DIR)/$(BINARY) .
+	go build -trimpath $(LDFLAGS) -o $(DIST_DIR)/$(BINARY) .
 	@scripts/codesign-darwin.sh $(DIST_DIR)/$(BINARY) "$(CODESIGN_IDENTITY)"
 
 ## build-all: Cross-compile and codesign the darwin build
@@ -31,7 +31,7 @@ build-all:
 	@for p in $(PLATFORMS); do os=$${p%/*}; arch=$${p#*/}; \
 		ext=""; [ "$$os" = windows ] && ext=".exe"; \
 		echo "Building $(DIST_DIR)/$(BINARY)-$$os-$$arch$$ext..."; \
-		GOOS=$$os GOARCH=$$arch go build $(LDFLAGS) -o $(DIST_DIR)/$(BINARY)-$$os-$$arch$$ext . || exit 1; \
+		GOOS=$$os GOARCH=$$arch go build -trimpath $(LDFLAGS) -o $(DIST_DIR)/$(BINARY)-$$os-$$arch$$ext . || exit 1; \
 	done
 	@scripts/codesign-darwin.sh $(DIST_DIR)/$(BINARY)-darwin-arm64 "$(CODESIGN_IDENTITY)" "$(BINARY)"
 
@@ -124,6 +124,7 @@ verify-release:
 		[ "$${n:-0}" -gt 0 ] || { \
 			echo "verify-release: FAIL — the $$os/$$arch archive does not hold a $(VERSION) build."; exit 1; }; \
 	done
+	@scripts/verify-build-paths.py "$(DIST_DIR)" "$(VERSION)"
 	@echo "verify-release: OK ($(VERSION), notarized, unpacks, runs, reports its version, clean linux archives)"
 
 ## test: Run all unit tests (fake Slack, no tokens)
