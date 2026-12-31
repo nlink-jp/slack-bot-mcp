@@ -576,6 +576,9 @@ func TestFullQueue(t *testing.T) {
 	if p.acked(t, id) {
 		t.Fatal("acknowledged with the queue full")
 	}
+	// The missing ack says nothing of when the range was written: on a busy
+	// machine the watch had not got to it within the second acked waits.
+	eventually(t, "the range open", func() bool { return readCoverage(t, path) != nil })
 	if c := readCoverage(t, path); c == nil || !c.Equal(at) {
 		t.Fatalf("uncovered_since %v", c)
 	}
