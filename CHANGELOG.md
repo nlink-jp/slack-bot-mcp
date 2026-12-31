@@ -11,6 +11,8 @@ All notable changes to this project are documented here. The format follows
 - Release archives no longer contain the absolute paths of the machine that built
   them (`go build -trimpath`), and `make verify-release` refuses an
   archive that does.
+- Linux archives record `root:root` as the owner of every file. They named the
+  account that built them.
 
 ## [0.2.0] - 2026-12-20
 
